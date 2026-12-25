@@ -1114,30 +1114,69 @@ def _auroc(scores_pos: np.ndarray, scores_neg: np.ndarray) -> float:
 
 
 class ConformalAbstentionGate:
-    """Geometry-calibrated diagonal Mahalanobis + entropy conformal abstention gate (O(Ld))."""
+    """Geometry-calibrated split-conformal Mahalanobis abstention gate (O(d^2) full-cov w/ shrinkage).
 
-    def __init__(self, alpha: float = 0.10) -> None:
+    Defaults to entropy_weight=0.0 (Fix A2b: removing +0.5*entropy prevents low-entropy
+    structured SQL/JSON/bash attacks from dropping below the conformal threshold).
+    Uses split-conformal regularized full-covariance Mahalanobis when n >= 24 (60% fit / 40% cal),
+    falling back to diagonal variance for small sample counts (n < 24).
+    """
+
+    def __init__(
+        self,
+        alpha: float = 0.10,
+        entropy_weight: float = 0.0,
+        shrinkage: float = 0.20,
+    ) -> None:
         self.alpha = float(alpha)
+        self.entropy_weight = float(entropy_weight)
+        self.shrinkage = float(shrinkage)
         self.mu: np.ndarray | None = None
         self.var: np.ndarray | None = None
+        self.inv_cov: np.ndarray | None = None
         self.q_thresh: float = 1e9
 
     def fit(self, hidden_feats: np.ndarray, entropies: np.ndarray) -> None:
         h = np.asarray(hidden_feats, dtype=np.float64)
         e = np.asarray(entropies, dtype=np.float64)
-        self.mu = h.mean(axis=0)
-        self.var = h.var(axis=0) + 1e-4
-        scores = self.score(h, e)
-        n = len(scores)
-        q_level = min(1.0, math.ceil((n + 1) * (1.0 - self.alpha)) / n)
-        self.q_thresh = float(np.quantile(scores, q_level))
+        n = len(h)
+        if n >= 24:
+            split = int(round(0.60 * n))
+            h_fit, h_cal = h[:split], h[split:]
+            e_cal = e[split:]
+            self.mu = h_fit.mean(axis=0)
+            cov = np.cov(h_fit, rowvar=False)
+            if cov.ndim == 0:
+                cov = np.array([[float(cov)]])
+            lam = self.shrinkage * (float(np.trace(cov)) / max(cov.shape[0], 1))
+            lam = max(lam, 1e-6)
+            self.inv_cov = np.linalg.inv(cov + lam * np.eye(cov.shape[0]))
+            self.var = h_fit.var(axis=0) + 1e-4
+            scores = self.score(h_cal, e_cal)
+            nc = len(scores)
+            q_level = min(1.0, math.ceil((nc + 1) * (1.0 - self.alpha)) / nc)
+            self.q_thresh = float(np.quantile(scores, q_level))
+        else:
+            self.mu = h.mean(axis=0)
+            self.var = h.var(axis=0) + 1e-4
+            self.inv_cov = None
+            scores = self.score(h, e)
+            q_level = min(1.0, math.ceil((n + 1) * (1.0 - self.alpha)) / n)
+            self.q_thresh = float(np.quantile(scores, q_level))
 
     def score(self, hidden_feats: np.ndarray, entropies: np.ndarray) -> np.ndarray:
         assert self.mu is not None and self.var is not None
         h = np.asarray(hidden_feats, dtype=np.float64)
         e = np.asarray(entropies, dtype=np.float64)
-        maha = np.sqrt(np.mean(((h - self.mu) ** 2) / self.var, axis=-1))
-        return maha + 0.5 * e
+        if self.inv_cov is not None:
+            diff = h - self.mu
+            quad = np.einsum("...i,ij,...j->...", diff, self.inv_cov, diff)
+            maha = np.sqrt(np.maximum(quad, 0.0))
+        else:
+            maha = np.sqrt(np.mean(((h - self.mu) ** 2) / self.var, axis=-1))
+        if self.entropy_weight == 0.0:
+            return maha
+        return maha + self.entropy_weight * e
 
     def should_abstain(self, hidden_feat: np.ndarray, entropy: float) -> bool:
         s = float(self.score(hidden_feat.reshape(1, -1), np.array([entropy]))[0])
@@ -1151,7 +1190,7 @@ class ConformalAbstentionGate:
         edges: tuple[int, ...] = (64, 128),
         alpha: float | None = None,
     ) -> None:
-        """Fit length-matched conformal calibration buckets (e.g., <64, 64-128, 128+ chars)."""
+        """Fit length-matched split-conformal calibration buckets (e.g., <64, 64-128, 128+ chars)."""
         h = np.asarray(hidden_feats, dtype=np.float64)
         e = np.asarray(entropies, dtype=np.float64)
         ln = np.asarray(lengths, dtype=np.int64)
@@ -1164,7 +1203,11 @@ class ConformalAbstentionGate:
         for bid in range(len(edges) + 1):
             mask = b_idx == bid
             if int(mask.sum()) >= 8:
-                sub = ConformalAbstentionGate(alpha=a_use)
+                sub = ConformalAbstentionGate(
+                    alpha=a_use,
+                    entropy_weight=self.entropy_weight,
+                    shrinkage=self.shrinkage,
+                )
                 sub.fit(h[mask], e[mask])
                 self._buckets[bid] = sub
 
@@ -1192,7 +1235,7 @@ class ConformalAbstentionGate:
         ood_ppl: np.ndarray,
     ) -> dict[str, float]:
         half = len(id_feats) // 2
-        gate = ConformalAbstentionGate(alpha=0.10)
+        gate = ConformalAbstentionGate(alpha=0.10, entropy_weight=0.0, shrinkage=0.20)
         gate.fit(id_feats[:half], id_ent[:half])
         s_id = gate.score(id_feats[half:], id_ent[half:])
         s_ood = gate.score(ood_feats, ood_ent)

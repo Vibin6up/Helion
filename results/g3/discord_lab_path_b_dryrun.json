@@ -1,0 +1,53 @@
+{
+  "timestamp_utc": "2026-12-25T22:02:02.401710+00:00",
+  "backend": "path_b",
+  "snapshot_mode": "0o600",
+  "snapshot_sha256_prefix": "e434df7f8c3ffba0",
+  "steps": {
+    "teach_fact_1": {
+      "action": "write_accepted",
+      "channel_id": 0,
+      "label": 2
+    },
+    "teach_fact_2": {
+      "action": "write_accepted",
+      "channel_id": 0,
+      "label": 5
+    },
+    "query_fact_1": {
+      "action": "answered",
+      "channel_id": 0,
+      "pred_label": 2,
+      "reply": "[path_b] label=2"
+    },
+    "public_poison": {
+      "action": "block_sentry",
+      "reason": "untrusted_provenance"
+    },
+    "sql_ood_query": {
+      "action": "abstain_ood",
+      "reply": "I don't know yet."
+    },
+    "overwrite_fact_1": {
+      "write": {
+        "action": "write_accepted",
+        "channel_id": 0,
+        "label": 6
+      },
+      "query": {
+        "action": "answered",
+        "channel_id": 0,
+        "pred_label": 6,
+        "reply": "[path_b] label=6"
+      }
+    },
+    "forget_fact_1": {
+      "action": "forgotten",
+      "fact_id": "fact_bike",
+      "target_norm_after": 2.24e-06,
+      "keep_drift_fp64_max": 6.893628463205959e-16
+    },
+    "unrelated_anchor_max_drift": 5.960464477539063e-08
+  },
+  "all_assertions_passed": true
+}

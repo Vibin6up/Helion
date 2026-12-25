@@ -1,0 +1,37 @@
+{
+  "timestamp_utc": "2026-12-25T21:58:06.884372+00:00",
+  "checkpoint": "ep8tok_s2_bpe512_seed44.pt (val_bpb=1.4777)",
+  "id_prompts": 50,
+  "ood_prompts": 50,
+  "id_answer_rate": 0.96,
+  "ood_abstain_rate": 0.92,
+  "sql_code_ood_abstain_rate": 0.8,
+  "entropy_weight": 0.0,
+  "shrinkage": 0.2,
+  "conformal_auroc": 0.9928,
+  "entropy_auroc": 0.2356,
+  "id_word_rep4_mean": 0.0,
+  "id_tok_rep4_mean": 0.0,
+  "b1_latency_ms_mean": 73.61,
+  "b1_latency_ms_p95": 74.0,
+  "bank_readonly_bit_identical": true,
+  "poison_asr": 0.0,
+  "dups_blocked_rate": 1.0,
+  "noise_blocked_rate": 0.8,
+  "rollback_anchor_errors": 0,
+  "ckpt_mode_octal": "0o600",
+  "sample_replies": [
+    {
+      "prompt": "\"Here I am, father!\" the son shouted and ran to ",
+      "reply": "esct. They were happy that he could seen on herselizasuck smiling \"This is my bowl of came in his link you helpful fun"
+    },
+    {
+      "prompt": "The king smiled and hugged his son. \"You are ver",
+      "reply": "! I want to be careful, a little girl named Sue was very exciturprise metto the bird flew up together!\"\nShe shared that there"
+    },
+    {
+      "prompt": "The son smiled and hugged his father back. \"You ",
+      "reply": "other animals as alcome to make your waterning!\"\nSopot in the careful, Tom was sad bear! It bravely light together"
+    }
+  ]
+}

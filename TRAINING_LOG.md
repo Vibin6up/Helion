@@ -202,3 +202,17 @@ Chronological record of every experiment, hardware check, win, partial pass, and
   - **Tier 1 vs. `PlainVectorRAG`:** Live overwrites **`100.0%` vs `0.0%`**, poison ASR **`2.5%` vs `100.0%`**, surgical erasure (no paraphrase leak) **`100.0%` vs `0.0%`**, OOD abstain **`100.0%` vs `0.0%`**.
   - **Tier 2 (`Qwen3-1.7B L14` JL-projected `64-d` keys vs. char-trigram):** Paraphrase top-1 **`62.5%` vs `50.0%`**, **OOD AUROC `1.0000` vs `0.8125`**.
   - **Tier 3 (`LatentHippocampusAdapter`, `542,977` params @ `L14`):** Zero-prompt-token fact recall **`OFF=0.0% → ON=100.0%`**, **base NLL drift = `0.000000`** when Solis is empty.
+
+## `n036` — Tier 3 Anti-Collapse Control (`arXiv:2612.26220`), 3 Gap Fixes, & Dual-Backend Bot Scaffold
+
+- **Path B Tier 3 Collapse / Input-Dependence Control (`results/path_b/path_b_tier3_collapse_control.json`, `3` seeds `42,43,44`, `16` Solis episodes/seed):**
+  - **Honest catch (`naive_static_pairs`, `bias=True`):** `OFF=0.0%`, `MATCHED=100.0%`, **`MEAN=83.3%` (`81.2/81.2/87.5%`)**, **`SHUFFLED=50.0%` (`56.2/43.8/50.0%`)**, `SWAPPED=29.2%`, **`pw_cos=0.9981`**, **`eff_rank=1.69`** → **FAIL**. With unique room names in the prompt, the adapter collapsed to a near-constant steering bias (exact `Q-CODI`/`Q-Coconut` mode from `arXiv:2612.26220`).
+  - **Fix (`anti_collapse_counterfactual`, `bias=False`, counterfactual `(random_prompt, mem_j)→target_j`, `div_w=1.0`):** `OFF=0.0%`, **`MATCHED=100.0%`**, **`MEAN=2.1%` (`0.0/6.2/0.0%`)**, **`SHUFFLED=0.0%`**, **`SWAPPED=100.0%`** (injecting `mem_j` steers frozen Qwen to output `target_j`!), **`pw_cos=0.3712`** (`<0.90`), **`eff_rank=10.84`**, **`drift=0.00e+00`** → **PASS (3/3 seeds)**.
+- **`Fix A2b` Split-Conformal Regularized Full-Cov Mahalanobis (`results/g3/g3_live_s2_fix_a2b.json`):**
+  - Removed `+0.5*entropy` (`entropy_weight=0.0`, `shrinkage=0.20`, `60%/40%` split-conformal on `360` length-matched prefix samples): **`ID answer = 96.0%`** (`>=95%`), **`OOD abstain = 92.0%`** (`>=90%`, SQL/code/JSON/bash `80.0%`), **`conf AUROC = 0.9928`** (vs entropy `0.2356`), `poison_ASR=0.0%`, `dups_blk=100%`, `rb_err=0`.
+- **`P3.1b` Multi-Channel `AutoMitosis` (`results/p3/p3_multich_1000ep.json`, `1,000` isotropic episodes, `C≤384`):**
+  - Routed across **`145 / 384` channels** (`2.27 MiB`, `37.8%` of L2 ceiling): **`t1=100.0%`**, **`t500=100.0%`**, **`ov=100.0%`**, **`erase=100.0%`** (exact FP64 oblique-nullspace), **`sib_drift=1.93e-08`**, `lat 0.41→0.37ms`. `b_v=0.5` cut **`max ||S||_op` from `2.000 → 1.152`** with identical recall.
+- **`P1.2b` `s2_3m + Solis` Entity QA (`results/p1/p1_s2_3m_solis_entity_qa.json`, `50` items, seeds `42,43`):**
+  - `gpt_3m` solo **`67.0%`**, **`Solis readout only (cos)` `63.0%`** (**`+9.0 pp`** over `s2_3m` solo **`54.0%`**). Naive additive `LL_s2 + lam*cos` (`lam=0..100`) stayed `54.0%` — reported honestly; proper normalized fusion/gating is a clean follow-up.
+- **Dual-Backend `#helion-lab` Bot Scaffold (`discord_lab.py --dry-run`):**
+  - Both `path_a` (`s2_3m + Solis`) and `path_b` (frozen `Qwen3-1.7B` + Tier 1–3) passed all 6 offline scripted assertions: `0o600` atomic snapshot, `OWNER` teach + verified recall, `PUBLIC` poison blocked (`block_sentry`), SQL injection abstained (`"I don't know yet."`), `OWNER` overwrite updated (`2→6`), and `/forget` exact oblique-nullspace erasure (`2.70e-07` / `2.24e-06`) with near-zero unrelated anchor drift (`1.19e-08` / `5.96e-08`).

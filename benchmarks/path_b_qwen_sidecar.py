@@ -30,7 +30,14 @@ from helion.dag import DagLogger
 from helion.discord_lab import HelionDiscordLab, embed_text_det
 from helion.english_lm import _auroc
 from helion.io_utils import atomic_write_json
-from helion.qwen_sidecar import LatentHippocampusAdapter, PlainVectorRAG, load_cached_qwen, make_jl_proj
+from helion.qwen_sidecar import (
+    LatentHippocampusAdapter,
+    PlainVectorRAG,
+    check_tier3_collapse_gate,
+    compute_delta_geometry,
+    load_cached_qwen,
+    make_jl_proj,
+)
 
 
 @torch.no_grad()
@@ -277,10 +284,21 @@ def _run_tier3_latent_hippocampus(model: Any, tok: Any) -> dict[str, Any]:
             empty_nll = float(F.cross_entropy(base_lg2[:, :-1].reshape(-1, base_lg2.shape[-1]), base_in["input_ids"][:, 1:].reshape(-1)).item())
 
             on_ok = 0
+            mean_ok = 0
+            shuf_ok = 0
+            mean_mem = mem_vecs.mean(dim=0, keepdim=True)
             for i, inp in enumerate(prompts):
                 cur_delta["val"] = adapter(mem_vecs[i : i + 1])
                 if int(model(**inp).logits[0, -1].argmax().item()) == targets[i]:
                     on_ok += 1
+                cur_delta["val"] = adapter(mean_mem)
+                if int(model(**inp).logits[0, -1].argmax().item()) == targets[i]:
+                    mean_ok += 1
+                j = (i + 1) % len(prompts)
+                cur_delta["val"] = adapter(mem_vecs[j : j + 1])
+                if int(model(**inp).logits[0, -1].argmax().item()) == targets[i]:
+                    shuf_ok += 1
+            geom = compute_delta_geometry(adapter(mem_vecs))
     finally:
         handle.remove()
 
@@ -290,10 +308,15 @@ def _run_tier3_latent_hippocampus(model: Any, tok: Any) -> dict[str, Any]:
         "n_facts": len(qa_pairs),
         "recall_acc_off": round(off_ok / len(qa_pairs), 4),
         "recall_acc_on": round(on_ok / len(qa_pairs), 4),
+        "on_matched": round(on_ok / len(qa_pairs), 4),
+        "on_mean": round(mean_ok / len(qa_pairs), 4),
+        "on_shuffled": round(shuf_ok / len(qa_pairs), 4),
+        "delta_geometry": geom,
         "base_nll_before": round(base_nll, 4),
         "base_nll_solis_empty": round(empty_nll, 4),
         "base_nll_drift": round(abs(empty_nll - base_nll), 6),
     }
+    res["collapse_gate_passed"] = check_tier3_collapse_gate(res)
     print(
         f"  Adapter={n_params:,} params @ L{layer_idx} | zero-prompt-token recall: OFF={res['recall_acc_off']*100:.1f}% -> ON={res['recall_acc_on']*100:.1f}% | "
         f"base NLL drift={res['base_nll_drift']:.6f}"

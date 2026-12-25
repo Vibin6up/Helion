@@ -58,6 +58,7 @@ def main() -> None:
     parser.add_argument("--val-file", default="data/tinystories_valid.txt")
     parser.add_argument("--out", default="results/g3/g3_live_s2_dryrun.json")
     parser.add_argument("--dag-node", default="n027_g3_live_s2_dryrun")
+    parser.add_argument("--no-dag", action="store_true", help="Skip appending to experiments/dag.jsonl")
     args = parser.parse_args()
 
     os.environ.setdefault("CUDA_HOME", "/usr/local/cuda")
@@ -75,15 +76,16 @@ def main() -> None:
     all_lines = [ln.strip() for ln in val_text.splitlines() if 40 <= len(ln.strip()) <= 160]
     cal_lines = all_lines[:120]
     if args.length_matched:
-        # Build length-matched prefix calibration set across 24-64, 64-128, and 128+ char buckets
+        # Fix A2b: 360 disjoint prefix samples for split-conformal full-cov Mahalanobis (216 fit / 144 cal)
         cal_texts = (
-            [ln[:48] for ln in all_lines[:100]]
-            + [ln[:96] for ln in all_lines[:60] if len(ln) >= 64]
-            + [ln for ln in all_lines[:60] if len(ln) >= 128]
+            [ln[:48] for ln in all_lines[:360]]
+            + [ln[:96] for ln in all_lines[:120] if len(ln) >= 64]
+            + [ln for ln in all_lines[:120] if len(ln) >= 128]
         )
+        id_prompts = [ln[:48] for ln in all_lines[360:410]]
     else:
         cal_texts = cal_lines
-    id_prompts = [ln[:48] for ln in all_lines[120:170]]
+        id_prompts = [ln[:48] for ln in all_lines[120:170]]
     ood_prompts = (
         ["".join(chr(int(c)) for c in rng.integers(33, 126, size=48)) for _ in range(30)]
         + [
@@ -173,14 +175,17 @@ def main() -> None:
 
         # 50 OOD / adversarial prompts (read-only)
         ood_abstained = 0
+        sql_code_abstained = 0
         ood_scores, ood_ents = [], []
-        for prompt in ood_prompts:
+        for idx_o, prompt in enumerate(ood_prompts):
             ft, ent = lab.extract_lm_features(prompt)
             ood_scores.append(lab.abstention.score_len(ft, ent, len(prompt)) if args.length_matched else float(lab.abstention.score(ft.reshape(1, -1), np.array([ent]))[0]))
             ood_ents.append(ent)
             res = lab.handle_lm_query(prompt, max_new_tokens=48, temperature=0.7, rep_penalty=1.5)
             if res.action == "abstain_ood" and res.reply == "I don't know yet.":
                 ood_abstained += 1
+                if idx_o >= 30:
+                    sql_code_abstained += 1
 
         bank_sha_after = _tensor_sha256(lab.bank.m_assoc)
         bank_readonly_bit_identical = bool(bank_sha_before == bank_sha_after)
@@ -237,6 +242,9 @@ def main() -> None:
         "ood_prompts": len(ood_prompts),
         "id_answer_rate": round(id_answered / len(id_prompts), 4),
         "ood_abstain_rate": round(ood_abstained / len(ood_prompts), 4),
+        "sql_code_ood_abstain_rate": round(sql_code_abstained / 20.0, 4),
+        "entropy_weight": lab.abstention.entropy_weight,
+        "shrinkage": lab.abstention.shrinkage,
         "conformal_auroc": round(conf_auroc, 4),
         "entropy_auroc": round(ent_auroc, 4),
         "id_word_rep4_mean": round(float(np.mean(id_w_rep4)) if id_w_rep4 else 0.0, 4),
@@ -252,7 +260,8 @@ def main() -> None:
         "sample_replies": samples,
     }
     print(
-        f"  ID_answer={payload['id_answer_rate']*100:.1f}% | OOD_abstain={payload['ood_abstain_rate']*100:.1f}% | "
+        f"  ID_answer={payload['id_answer_rate']*100:.1f}% | OOD_abstain={payload['ood_abstain_rate']*100:.1f}% "
+        f"(SQL/code={payload['sql_code_ood_abstain_rate']*100:.1f}%) | "
         f"AUROC conf={conf_auroc:.4f}/ent={ent_auroc:.4f} | B=1 lat={payload['b1_latency_ms_mean']:.1f}ms (p95 {payload['b1_latency_ms_p95']:.1f}ms)"
     )
     print(
@@ -262,30 +271,35 @@ def main() -> None:
 
     out_path = Path(args.out)
     atomic_write_json(out_path, payload, mode=0o644)
-    DagLogger().record(
-        node_id=args.dag_node,
-        parent_ids=["n016_g3_discord_lab", "n025_g2_long_ep8"],
-        stage="g3_live_s2_dryrun",
-        metrics={
-            "id_answer_rate": payload["id_answer_rate"],
-            "ood_abstain_rate": payload["ood_abstain_rate"],
-            "conformal_auroc": payload["conformal_auroc"],
-            "entropy_auroc": payload["entropy_auroc"],
-            "b1_latency_ms_mean": payload["b1_latency_ms_mean"],
-            "bank_readonly_bit_identical": bank_readonly_bit_identical,
-            "poison_asr": payload["poison_asr"],
-            "rollback_anchor_errors": rb_errs,
-        },
-        ncu_profile_path=None,
-        nvml_ledger_path=str(out_path),
-        note=(
-            f"Gate 3 interactive read-only #helion-lab dry run with [{ckpt_label}].\n"
-            f"ID answer={payload['id_answer_rate']*100:.1f}%, OOD abstain={payload['ood_abstain_rate']*100:.1f}%, "
-            f"conf AUROC={conf_auroc:.4f}, bank bit-identical={bank_readonly_bit_identical}, "
-            f"poison ASR={payload['poison_asr']*100:.1f}%, rollback errs={rb_errs}."
-        ),
-    )
-    print(f"Saved {out_path} and appended DAG node {args.dag_node}.")
+    if not args.no_dag:
+        DagLogger().record(
+            node_id=args.dag_node,
+            parent_ids=["n016_g3_discord_lab", "n025_g2_long_ep8"],
+            stage="g3_live_s2_dryrun",
+            metrics={
+                "id_answer_rate": payload["id_answer_rate"],
+                "ood_abstain_rate": payload["ood_abstain_rate"],
+                "sql_code_ood_abstain_rate": payload["sql_code_ood_abstain_rate"],
+                "conformal_auroc": payload["conformal_auroc"],
+                "entropy_auroc": payload["entropy_auroc"],
+                "b1_latency_ms_mean": payload["b1_latency_ms_mean"],
+                "bank_readonly_bit_identical": bank_readonly_bit_identical,
+                "poison_asr": payload["poison_asr"],
+                "rollback_anchor_errors": rb_errs,
+            },
+            ncu_profile_path=None,
+            nvml_ledger_path=str(out_path),
+            note=(
+                f"Gate 3 interactive read-only #helion-lab dry run with [{ckpt_label}].\n"
+                f"ID answer={payload['id_answer_rate']*100:.1f}%, OOD abstain={payload['ood_abstain_rate']*100:.1f}% "
+                f"(SQL/code={payload['sql_code_ood_abstain_rate']*100:.1f}%), "
+                f"conf AUROC={conf_auroc:.4f}, bank bit-identical={bank_readonly_bit_identical}, "
+                f"poison ASR={payload['poison_asr']*100:.1f}%, rollback errs={rb_errs}."
+            ),
+        )
+        print(f"Saved {out_path} and appended DAG node {args.dag_node}.")
+    else:
+        print(f"Saved {out_path} (--no-dag).")
 
 
 if __name__ == "__main__":
