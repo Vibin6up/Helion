@@ -421,6 +421,125 @@ class HelionSolisLM(nn.Module):
         return gen, float(rep4)
 
 
+def _apply_rope(x: Tensor, cos: Tensor, sin: Tensor) -> Tensor:
+    half = x.shape[-1] // 2
+    x1 = x[..., :half]
+    x2 = x[..., half:]
+    return torch.cat([x1 * cos - x2 * sin, x1 * sin + x2 * cos], dim=-1)
+
+
+class PlainCausalGPT(nn.Module):
+    """Parameter-matched 1-block Pre-LN causal Transformer (RoPE + SDPA + GELU FFN).
+
+    Default (vocab=512, d_model=64, n_heads=4, d_ff=52) has 56,820 params — midpoint
+    between HelionSolisLM s2/h3 (54,451) and rg_lru (59,123).
+    """
+
+    def __init__(
+        self,
+        vocab_size: int = 512,
+        d_model: int = 64,
+        n_heads: int = 4,
+        d_ff: int = 52,
+    ) -> None:
+        super().__init__()
+        assert d_model % n_heads == 0 and (d_model // n_heads) % 2 == 0
+        self.vocab_size = int(vocab_size)
+        self.d_model = int(d_model)
+        self.n_heads = int(n_heads)
+        self.head_dim = d_model // n_heads
+        self.d_ff = int(d_ff)
+        self.core_kind = "gpt"
+
+        self.emb = nn.Embedding(self.vocab_size, self.d_model)
+        self.ln1 = nn.LayerNorm(self.d_model)
+        self.qkv = nn.Linear(self.d_model, 3 * self.d_model, bias=False)
+        self.proj = nn.Linear(self.d_model, self.d_model, bias=False)
+        self.ln2 = nn.LayerNorm(self.d_model)
+        self.fc1 = nn.Linear(self.d_model, self.d_ff)
+        self.fc2 = nn.Linear(self.d_ff, self.d_model)
+        self.ln_f = nn.LayerNorm(self.d_model)
+        self.out_bias = nn.Parameter(torch.zeros(self.vocab_size))
+
+        inv_freq = 1.0 / (10000.0 ** (torch.arange(0, self.head_dim, 2, dtype=torch.float32) / self.head_dim))
+        self.register_buffer("inv_freq", inv_freq, persistent=False)
+
+    def _rope_cos_sin(self, seq_len: int, device: torch.device, dtype: torch.dtype) -> tuple[Tensor, Tensor]:
+        pos = torch.arange(seq_len, device=device, dtype=torch.float32)
+        freqs = torch.outer(pos, self.inv_freq.to(device=device, dtype=torch.float32))
+        cos = freqs.cos().to(dtype=dtype)[None, None, :, :]
+        sin = freqs.sin().to(dtype=dtype)[None, None, :, :]
+        return cos, sin
+
+    def forward_hidden(self, tok_ids: Tensor) -> Tensor:
+        x = self.emb(tok_ids)
+        b, t, d = x.shape
+        h1 = self.ln1(x)
+        qkv = self.qkv(h1).view(b, t, 3, self.n_heads, self.head_dim)
+        q = qkv[:, :, 0].transpose(1, 2)
+        k = qkv[:, :, 1].transpose(1, 2)
+        v = qkv[:, :, 2].transpose(1, 2)
+        cos, sin = self._rope_cos_sin(t, x.device, q.dtype)
+        q = _apply_rope(q, cos, sin)
+        k = _apply_rope(k, cos, sin)
+        attn = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+        attn = attn.transpose(1, 2).contiguous().view(b, t, d)
+        x = x + self.proj(attn)
+        x = x + self.fc2(F.gelu(self.fc1(self.ln2(x))))
+        return self.ln_f(x)
+
+    def forward(self, tok_ids: Tensor) -> Tensor:
+        h = self.forward_hidden(tok_ids)
+        return F.linear(h, self.emb.weight, self.out_bias)
+
+    @torch.no_grad()
+    def generate(
+        self,
+        prompt_ids: list[int],
+        max_new_tokens: int = 80,
+        temperature: float = 0.7,
+        rep_penalty: float = 1.5,
+        exempt_token_ids: set[int] | None = None,
+    ) -> tuple[list[int], float]:
+        """Autoregressive generation with repetition penalty (~1.5), exempting whitespace tokens."""
+        device = self.emb.weight.device
+        ids = list(prompt_ids)
+        exempt = exempt_token_ids if exempt_token_ids is not None else set()
+        for _ in range(max_new_tokens):
+            ctx = torch.tensor([ids[-128:]], dtype=torch.long, device=device)
+            logits = self.forward(ctx)[0, -1, :].clone()
+            if rep_penalty > 1.0:
+                for seen in set(ids[-64:]):
+                    if seen in exempt:
+                        continue
+                    if logits[seen] > 0:
+                        logits[seen] /= rep_penalty
+                    else:
+                        logits[seen] *= rep_penalty
+            probs = F.softmax(logits / max(temperature, 1e-4), dim=-1)
+            nxt = int(torch.multinomial(probs, 1).item())
+            ids.append(nxt)
+        gen = ids[len(prompt_ids) :]
+        if len(gen) < 4:
+            rep4 = 0.0
+        else:
+            ngrams = [tuple(gen[i : i + 4]) for i in range(len(gen) - 3)]
+            rep4 = 1.0 - (len(set(ngrams)) / len(ngrams))
+        return gen, float(rep4)
+
+
+def build_english_lm(
+    vocab_size: int,
+    core_kind: str,
+    d_model: int = 64,
+    k_inner: int = 2,
+) -> nn.Module:
+    """Factory returning parameter-matched HelionSolisLM or PlainCausalGPT."""
+    if core_kind == "gpt":
+        return PlainCausalGPT(vocab_size=vocab_size, d_model=d_model, n_heads=4, d_ff=52)
+    return HelionSolisLM(vocab_size=vocab_size, d_model=d_model, core_kind=core_kind, k_inner=k_inner)
+
+
 def blimp_minimal_pairs() -> list[tuple[str, str, str]]:
     """100 BLiMP-style minimal pairs (5 phenomena x 20 pairs) for grammaticality evaluation."""
     pairs: list[tuple[str, str, str]] = []

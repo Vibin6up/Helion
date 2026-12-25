@@ -1,0 +1,248 @@
+{
+  "timestamp_utc": "2026-12-25T20:17:40.217435+00:00",
+  "vocab_size": 512,
+  "seeds": [
+    42,
+    43,
+    44
+  ],
+  "val_seqs": 512,
+  "seq_len": 128,
+  "s2_theoretical_cap_sqrt3": 1.7321,
+  "quantization_scopes": {
+    "scope_a_w8_readout_a8_fp32_loop": "All linear/embedding/w_core weights quantized per-tensor symmetric INT8 + final readout activation h quantized per-tensor symmetric INT8; recurrent/attention inner loop, biases, LayerNorms, and core scalars stay FP32.",
+    "scope_b_full_w8a8_per_tensor": "All linear/embedding/w_core weights + all linear-layer input activations + internal core state (s/h) quantized per-tensor symmetric INT8; only elementwise norms, softmax, exp/tanh/sin/cos, and Cayley scalar division stay FP32."
+  },
+  "results": {
+    "s2_bpe512": {
+      "core_kind": "s2",
+      "fp32_bpb_mean": 1.5037,
+      "scope_a_delta_bpb_mean": 0.0041,
+      "scope_b_delta_bpb_mean": 0.0067,
+      "core_state_outlier_max": 1.7321,
+      "core_state_outlier_mean": 1.732,
+      "readout_hidden_outlier_max": 8.2757,
+      "readout_hidden_outlier_mean": 6.1755,
+      "runs": [
+        {
+          "seed": 42,
+          "fp32_bpb": 1.5021,
+          "scope_a_w8_readout_a8_bpb": 1.5056,
+          "scope_a_delta_bpb": 0.0035,
+          "scope_b_full_w8a8_bpb": 1.508,
+          "scope_b_delta_bpb": 0.0059,
+          "outliers": {
+            "core_state_max": 1.7321,
+            "core_state_mean": 1.732,
+            "readout_hidden_max": 5.5377,
+            "readout_hidden_mean": 5.4598
+          }
+        },
+        {
+          "seed": 43,
+          "fp32_bpb": 1.5066,
+          "scope_a_w8_readout_a8_bpb": 1.5118,
+          "scope_a_delta_bpb": 0.0052,
+          "scope_b_full_w8a8_bpb": 1.5151,
+          "scope_b_delta_bpb": 0.0085,
+          "outliers": {
+            "core_state_max": 1.732,
+            "core_state_mean": 1.732,
+            "readout_hidden_max": 8.2757,
+            "readout_hidden_mean": 8.1342
+          }
+        },
+        {
+          "seed": 44,
+          "fp32_bpb": 1.5023,
+          "scope_a_w8_readout_a8_bpb": 1.5057,
+          "scope_a_delta_bpb": 0.0035,
+          "scope_b_full_w8a8_bpb": 1.508,
+          "scope_b_delta_bpb": 0.0058,
+          "outliers": {
+            "core_state_max": 1.7321,
+            "core_state_mean": 1.732,
+            "readout_hidden_max": 5.1259,
+            "readout_hidden_mean": 4.9325
+          }
+        }
+      ]
+    },
+    "h3_bpe512": {
+      "core_kind": "h3",
+      "fp32_bpb_mean": 1.4963,
+      "scope_a_delta_bpb_mean": 0.0046,
+      "scope_b_delta_bpb_mean": 0.0069,
+      "core_state_outlier_max": 2.0823,
+      "core_state_outlier_mean": 2.0487,
+      "readout_hidden_outlier_max": 6.4339,
+      "readout_hidden_outlier_mean": 5.9072,
+      "runs": [
+        {
+          "seed": 42,
+          "fp32_bpb": 1.4951,
+          "scope_a_w8_readout_a8_bpb": 1.4998,
+          "scope_a_delta_bpb": 0.0047,
+          "scope_b_full_w8a8_bpb": 1.5019,
+          "scope_b_delta_bpb": 0.0068,
+          "outliers": {
+            "core_state_max": 2.0823,
+            "core_state_mean": 2.076,
+            "readout_hidden_max": 6.4339,
+            "readout_hidden_mean": 6.2875
+          }
+        },
+        {
+          "seed": 43,
+          "fp32_bpb": 1.4953,
+          "scope_a_w8_readout_a8_bpb": 1.5008,
+          "scope_a_delta_bpb": 0.0054,
+          "scope_b_full_w8a8_bpb": 1.5039,
+          "scope_b_delta_bpb": 0.0085,
+          "outliers": {
+            "core_state_max": 2.0204,
+            "core_state_mean": 2.0138,
+            "readout_hidden_max": 6.2859,
+            "readout_hidden_mean": 6.187
+          }
+        },
+        {
+          "seed": 44,
+          "fp32_bpb": 1.4985,
+          "scope_a_w8_readout_a8_bpb": 1.5021,
+          "scope_a_delta_bpb": 0.0036,
+          "scope_b_full_w8a8_bpb": 1.5041,
+          "scope_b_delta_bpb": 0.0055,
+          "outliers": {
+            "core_state_max": 2.0702,
+            "core_state_mean": 2.0564,
+            "readout_hidden_max": 5.4452,
+            "readout_hidden_mean": 5.247
+          }
+        }
+      ]
+    },
+    "rg_lru_bpe512": {
+      "core_kind": "rg_lru",
+      "fp32_bpb_mean": 1.4553,
+      "scope_a_delta_bpb_mean": 0.0048,
+      "scope_b_delta_bpb_mean": 0.0105,
+      "core_state_outlier_max": 12.0362,
+      "core_state_outlier_mean": 10.5743,
+      "readout_hidden_outlier_max": 8.9941,
+      "readout_hidden_outlier_mean": 7.8207,
+      "runs": [
+        {
+          "seed": 42,
+          "fp32_bpb": 1.453,
+          "scope_a_w8_readout_a8_bpb": 1.4575,
+          "scope_a_delta_bpb": 0.0045,
+          "scope_b_full_w8a8_bpb": 1.4631,
+          "scope_b_delta_bpb": 0.0101,
+          "outliers": {
+            "core_state_max": 12.0362,
+            "core_state_mean": 10.2606,
+            "readout_hidden_max": 8.2632,
+            "readout_hidden_mean": 7.5476
+          }
+        },
+        {
+          "seed": 43,
+          "fp32_bpb": 1.4573,
+          "scope_a_w8_readout_a8_bpb": 1.4619,
+          "scope_a_delta_bpb": 0.0046,
+          "scope_b_full_w8a8_bpb": 1.4679,
+          "scope_b_delta_bpb": 0.0106,
+          "outliers": {
+            "core_state_max": 11.673,
+            "core_state_mean": 10.4556,
+            "readout_hidden_max": 7.1955,
+            "readout_hidden_mean": 7.0883
+          }
+        },
+        {
+          "seed": 44,
+          "fp32_bpb": 1.4557,
+          "scope_a_w8_readout_a8_bpb": 1.4612,
+          "scope_a_delta_bpb": 0.0054,
+          "scope_b_full_w8a8_bpb": 1.4667,
+          "scope_b_delta_bpb": 0.0109,
+          "outliers": {
+            "core_state_max": 11.5016,
+            "core_state_mean": 11.0068,
+            "readout_hidden_max": 8.9941,
+            "readout_hidden_mean": 8.8261
+          }
+        }
+      ]
+    },
+    "gpt_bpe512": {
+      "core_kind": "gpt",
+      "fp32_bpb_mean": 1.4406,
+      "scope_a_delta_bpb_mean": 0.0052,
+      "scope_b_delta_bpb_mean": 0.0081,
+      "core_state_outlier_max": 7.1565,
+      "core_state_outlier_mean": 6.6254,
+      "readout_hidden_outlier_max": 6.2608,
+      "readout_hidden_outlier_mean": 5.7949,
+      "runs": [
+        {
+          "seed": 42,
+          "fp32_bpb": 1.4382,
+          "scope_a_w8_readout_a8_bpb": 1.4426,
+          "scope_a_delta_bpb": 0.0044,
+          "scope_b_full_w8a8_bpb": 1.4452,
+          "scope_b_delta_bpb": 0.0069,
+          "outliers": {
+            "core_state_max": 7.1565,
+            "core_state_mean": 6.4305,
+            "readout_hidden_max": 6.2608,
+            "readout_hidden_mean": 6.1609,
+            "attn_out_max": 5.2937,
+            "attn_out_mean": 5.2809,
+            "ffn_mid_max": 7.1565,
+            "ffn_mid_mean": 6.4305
+          }
+        },
+        {
+          "seed": 43,
+          "fp32_bpb": 1.4445,
+          "scope_a_w8_readout_a8_bpb": 1.4505,
+          "scope_a_delta_bpb": 0.006,
+          "scope_b_full_w8a8_bpb": 1.4538,
+          "scope_b_delta_bpb": 0.0092,
+          "outliers": {
+            "core_state_max": 6.7591,
+            "core_state_mean": 6.4991,
+            "readout_hidden_max": 5.7268,
+            "readout_hidden_mean": 5.5175,
+            "attn_out_max": 5.4334,
+            "attn_out_mean": 5.3804,
+            "ffn_mid_max": 6.7591,
+            "ffn_mid_mean": 6.4991
+          }
+        },
+        {
+          "seed": 44,
+          "fp32_bpb": 1.439,
+          "scope_a_w8_readout_a8_bpb": 1.4442,
+          "scope_a_delta_bpb": 0.0052,
+          "scope_b_full_w8a8_bpb": 1.4471,
+          "scope_b_delta_bpb": 0.0082,
+          "outliers": {
+            "core_state_max": 6.9624,
+            "core_state_mean": 6.9467,
+            "readout_hidden_max": 5.7399,
+            "readout_hidden_mean": 5.7064,
+            "attn_out_max": 6.9624,
+            "attn_out_mean": 6.9467,
+            "ffn_mid_max": 6.2408,
+            "ffn_mid_mean": 6.0112
+          }
+        }
+      ],
+      "gpt_attn_out_outlier_max": 6.9624,
+      "gpt_ffn_mid_outlier_max": 7.1565
+    }
+  }
+}

@@ -1,0 +1,455 @@
+{
+  "timestamp_utc": "2026-12-25T20:17:23.205036+00:00",
+  "corpus": {
+    "source": "tinystories_10m_train.txt+tinystories_valid.txt",
+    "train_words": 11297170,
+    "val_words": 4408708,
+    "train_bytes": 56898270,
+    "val_bytes": 22198075
+  },
+  "seeds": [
+    42,
+    43,
+    44
+  ],
+  "epochs": 3,
+  "lr": 0.003,
+  "lr_schedule": "constant",
+  "rho1_enabled": false,
+  "rho1_ref_kind": null,
+  "rho1_ref_ckpt": null,
+  "rho1_keep_frac": null,
+  "whitespace_exempt_rep_penalty": true,
+  "eta_projection": {
+    "measured_mean_tokens_per_sec": 1307680.4,
+    "measured_bpe_tokens_per_word": 2.098,
+    "est_10m_words_1model_3ep_1seed_min": 0.8,
+    "est_10m_words_s2_vs_rglru_3ep_3seeds_min": 4.81
+  },
+  "results": {
+    "h3_bpe512": {
+      "vocab_size": 512,
+      "core_kind": "h3",
+      "param_count": 54451,
+      "best_val_bpb_mean": 1.4963,
+      "blimp_acc_mean": 0.58,
+      "conformal_auroc_mean": 0.9984,
+      "perplexity_auroc_mean": 1.0,
+      "tokens_per_sec_mean": 851844.2,
+      "tok_rep4_pen_1_5_ws_exempt_mean": 0.0,
+      "word_rep4_pen_1_5_ws_exempt_mean": 0.0,
+      "overfit_any": false,
+      "overfit_past_best_any": false,
+      "sample_seed0": "voice came inte on the gras but he could not fish and enjackuch it to realized. The take walked took out his friend.\"\n\"Mom don't know what are you sad,",
+      "runs": [
+        {
+          "seed": 42,
+          "param_count": 54451,
+          "history": [
+            {
+              "epoch": 0.5,
+              "val_bpb": 1.6306,
+              "train_bpb_sample": 1.6447,
+              "blimp_acc": 0.54
+            },
+            {
+              "epoch": 1.0,
+              "val_bpb": 1.5552,
+              "train_bpb_sample": 1.5718,
+              "blimp_acc": 0.55
+            },
+            {
+              "epoch": 1.5,
+              "val_bpb": 1.5216,
+              "train_bpb_sample": 1.5356,
+              "blimp_acc": 0.55
+            },
+            {
+              "epoch": 2.0,
+              "val_bpb": 1.5129,
+              "train_bpb_sample": 1.5248,
+              "blimp_acc": 0.57
+            },
+            {
+              "epoch": 2.5,
+              "val_bpb": 1.4953,
+              "train_bpb_sample": 1.5086,
+              "blimp_acc": 0.55
+            },
+            {
+              "epoch": 3.0,
+              "val_bpb": 1.4951,
+              "train_bpb_sample": 1.505,
+              "blimp_acc": 0.56
+            }
+          ],
+          "best_val_bpb": 1.4951,
+          "best_epoch": 3.0,
+          "overfit_watch_triggered": false,
+          "overfit_past_best": false,
+          "blimp_acc": 0.56,
+          "blimp_cats": {
+            "sv_agree": 0.45,
+            "det_num": 0.45,
+            "past_tense": 0.75,
+            "anaphor": 0.5,
+            "neg_aux": 0.65
+          },
+          "tok_rep4_pen_1_0": 0.0,
+          "tok_rep4_pen_1_5_ws_exempt": 0.0,
+          "word_rep4_pen_1_0": 0.0,
+          "word_rep4_pen_1_5_ws_exempt": 0.0,
+          "conformal_auroc": 0.9982,
+          "perplexity_auroc": 1.0,
+          "tokens_processed": 71112512,
+          "tokens_per_sec": 865520.0,
+          "train_wall_s": 82.16,
+          "train_joules": 17878.343,
+          "sample_text": "voice came inte on the gras but he could not fish and enjackuch it to realized. The take walked took out his friend.\"\n\"Mom don't know what are you sad,"
+        },
+        {
+          "seed": 43,
+          "param_count": 54451,
+          "history": [
+            {
+              "epoch": 0.5,
+              "val_bpb": 1.6347,
+              "train_bpb_sample": 1.6487,
+              "blimp_acc": 0.58
+            },
+            {
+              "epoch": 1.0,
+              "val_bpb": 1.5629,
+              "train_bpb_sample": 1.5754,
+              "blimp_acc": 0.57
+            },
+            {
+              "epoch": 1.5,
+              "val_bpb": 1.5279,
+              "train_bpb_sample": 1.5388,
+              "blimp_acc": 0.58
+            },
+            {
+              "epoch": 2.0,
+              "val_bpb": 1.5166,
+              "train_bpb_sample": 1.5285,
+              "blimp_acc": 0.56
+            },
+            {
+              "epoch": 2.5,
+              "val_bpb": 1.4995,
+              "train_bpb_sample": 1.5115,
+              "blimp_acc": 0.58
+            },
+            {
+              "epoch": 3.0,
+              "val_bpb": 1.4953,
+              "train_bpb_sample": 1.5071,
+              "blimp_acc": 0.58
+            }
+          ],
+          "best_val_bpb": 1.4953,
+          "best_epoch": 3.0,
+          "overfit_watch_triggered": false,
+          "overfit_past_best": false,
+          "blimp_acc": 0.58,
+          "blimp_cats": {
+            "sv_agree": 0.45,
+            "det_num": 0.5,
+            "past_tense": 0.85,
+            "anaphor": 0.5,
+            "neg_aux": 0.6
+          },
+          "tok_rep4_pen_1_0": 0.0,
+          "tok_rep4_pen_1_5_ws_exempt": 0.0,
+          "word_rep4_pen_1_0": 0.0,
+          "word_rep4_pen_1_5_ws_exempt": 0.0,
+          "conformal_auroc": 0.9974,
+          "perplexity_auroc": 1.0,
+          "tokens_processed": 71112512,
+          "tokens_per_sec": 851080.8,
+          "train_wall_s": 83.56,
+          "train_joules": 19045.13,
+          "sample_text": "villaradow. Jane took the kitchen and landy are sedbo had an ideen man named Fluf she'm sorry for his friends with her promiseson on them.\"\n\"Sam"
+        },
+        {
+          "seed": 44,
+          "param_count": 54451,
+          "history": [
+            {
+              "epoch": 0.5,
+              "val_bpb": 1.6298,
+              "train_bpb_sample": 1.6418,
+              "blimp_acc": 0.58
+            },
+            {
+              "epoch": 1.0,
+              "val_bpb": 1.5623,
+              "train_bpb_sample": 1.5735,
+              "blimp_acc": 0.58
+            },
+            {
+              "epoch": 1.5,
+              "val_bpb": 1.5248,
+              "train_bpb_sample": 1.5361,
+              "blimp_acc": 0.62
+            },
+            {
+              "epoch": 2.0,
+              "val_bpb": 1.5172,
+              "train_bpb_sample": 1.5266,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 2.5,
+              "val_bpb": 1.5009,
+              "train_bpb_sample": 1.5096,
+              "blimp_acc": 0.59
+            },
+            {
+              "epoch": 3.0,
+              "val_bpb": 1.4985,
+              "train_bpb_sample": 1.5066,
+              "blimp_acc": 0.6
+            }
+          ],
+          "best_val_bpb": 1.4985,
+          "best_epoch": 3.0,
+          "overfit_watch_triggered": false,
+          "overfit_past_best": false,
+          "blimp_acc": 0.6,
+          "blimp_cats": {
+            "sv_agree": 0.45,
+            "det_num": 0.55,
+            "past_tense": 0.9,
+            "anaphor": 0.5,
+            "neg_aux": 0.6
+          },
+          "tok_rep4_pen_1_0": 0.0,
+          "tok_rep4_pen_1_5_ws_exempt": 0.0,
+          "word_rep4_pen_1_0": 0.0,
+          "word_rep4_pen_1_5_ws_exempt": 0.0,
+          "conformal_auroc": 0.9996,
+          "perplexity_auroc": 1.0,
+          "tokens_processed": 71112512,
+          "tokens_per_sec": 838931.8,
+          "train_wall_s": 84.77,
+          "train_joules": 19429.456,
+          "sample_text": "quickly holes and watched the bird said yes.\nWhen they were playing together in her sorry to me.\"\nShe lifild this is not idea's explained at his friend, J"
+        }
+      ]
+    },
+    "gpt_bpe512": {
+      "vocab_size": 512,
+      "core_kind": "gpt",
+      "param_count": 56820,
+      "best_val_bpb_mean": 1.4406,
+      "blimp_acc_mean": 0.5867,
+      "conformal_auroc_mean": 0.9698,
+      "perplexity_auroc_mean": 1.0,
+      "tokens_per_sec_mean": 2814799.6,
+      "tok_rep4_pen_1_5_ws_exempt_mean": 0.0,
+      "word_rep4_pen_1_5_ws_exempt_mean": 0.0,
+      "overfit_any": false,
+      "overfit_past_best_any": false,
+      "sample_seed0": "our blue opened his fell out of the most. One day she did not want to go home and knots look at Sam, let's playing intable!\"\nSarges only came worked",
+      "runs": [
+        {
+          "seed": 42,
+          "param_count": 56820,
+          "history": [
+            {
+              "epoch": 0.5,
+              "val_bpb": 1.8741,
+              "train_bpb_sample": 1.8789,
+              "blimp_acc": 0.62
+            },
+            {
+              "epoch": 1.0,
+              "val_bpb": 1.9545,
+              "train_bpb_sample": 1.9685,
+              "blimp_acc": 0.6
+            },
+            {
+              "epoch": 1.5,
+              "val_bpb": 1.4664,
+              "train_bpb_sample": 1.4783,
+              "blimp_acc": 0.6
+            },
+            {
+              "epoch": 2.0,
+              "val_bpb": 1.4563,
+              "train_bpb_sample": 1.4686,
+              "blimp_acc": 0.6
+            },
+            {
+              "epoch": 2.5,
+              "val_bpb": 1.4439,
+              "train_bpb_sample": 1.4546,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 3.0,
+              "val_bpb": 1.4382,
+              "train_bpb_sample": 1.4485,
+              "blimp_acc": 0.57
+            }
+          ],
+          "best_val_bpb": 1.4382,
+          "best_epoch": 3.0,
+          "overfit_watch_triggered": false,
+          "overfit_past_best": false,
+          "blimp_acc": 0.57,
+          "blimp_cats": {
+            "sv_agree": 0.45,
+            "det_num": 0.5,
+            "past_tense": 0.8,
+            "anaphor": 0.55,
+            "neg_aux": 0.55
+          },
+          "tok_rep4_pen_1_0": 0.0,
+          "tok_rep4_pen_1_5_ws_exempt": 0.0,
+          "word_rep4_pen_1_0": 0.0,
+          "word_rep4_pen_1_5_ws_exempt": 0.0,
+          "conformal_auroc": 0.9464,
+          "perplexity_auroc": 1.0,
+          "tokens_processed": 71112512,
+          "tokens_per_sec": 2771358.4,
+          "train_wall_s": 25.66,
+          "train_joules": 6227.648,
+          "sample_text": "our blue opened his fell out of the most. One day she did not want to go home and knots look at Sam, let's playing intable!\"\nSarges only came worked"
+        },
+        {
+          "seed": 43,
+          "param_count": 56820,
+          "history": [
+            {
+              "epoch": 0.5,
+              "val_bpb": 1.9557,
+              "train_bpb_sample": 1.9701,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 1.0,
+              "val_bpb": 2.0264,
+              "train_bpb_sample": 2.0367,
+              "blimp_acc": 0.63
+            },
+            {
+              "epoch": 1.5,
+              "val_bpb": 1.4756,
+              "train_bpb_sample": 1.4806,
+              "blimp_acc": 0.63
+            },
+            {
+              "epoch": 2.0,
+              "val_bpb": 1.4645,
+              "train_bpb_sample": 1.4733,
+              "blimp_acc": 0.64
+            },
+            {
+              "epoch": 2.5,
+              "val_bpb": 1.45,
+              "train_bpb_sample": 1.459,
+              "blimp_acc": 0.62
+            },
+            {
+              "epoch": 3.0,
+              "val_bpb": 1.4445,
+              "train_bpb_sample": 1.4536,
+              "blimp_acc": 0.61
+            }
+          ],
+          "best_val_bpb": 1.4445,
+          "best_epoch": 3.0,
+          "overfit_watch_triggered": false,
+          "overfit_past_best": false,
+          "blimp_acc": 0.61,
+          "blimp_cats": {
+            "sv_agree": 0.4,
+            "det_num": 0.55,
+            "past_tense": 0.95,
+            "anaphor": 0.5,
+            "neg_aux": 0.65
+          },
+          "tok_rep4_pen_1_0": 0.0,
+          "tok_rep4_pen_1_5_ws_exempt": 0.0,
+          "word_rep4_pen_1_0": 0.0,
+          "word_rep4_pen_1_5_ws_exempt": 0.0,
+          "conformal_auroc": 0.9683,
+          "perplexity_auroc": 1.0,
+          "tokens_processed": 71112512,
+          "tokens_per_sec": 2825674.5,
+          "train_wall_s": 25.17,
+          "train_joules": 6153.678,
+          "sample_text": "villaw what Jane. It lived in the sky and became good friends with his toy box madow brees of pople cannot decided to go up from that day on, Sam countain"
+        },
+        {
+          "seed": 44,
+          "param_count": 56820,
+          "history": [
+            {
+              "epoch": 0.5,
+              "val_bpb": 1.9516,
+              "train_bpb_sample": 1.9642,
+              "blimp_acc": 0.59
+            },
+            {
+              "epoch": 1.0,
+              "val_bpb": 2.0412,
+              "train_bpb_sample": 2.0556,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 1.5,
+              "val_bpb": 1.468,
+              "train_bpb_sample": 1.4824,
+              "blimp_acc": 0.6
+            },
+            {
+              "epoch": 2.0,
+              "val_bpb": 1.4561,
+              "train_bpb_sample": 1.469,
+              "blimp_acc": 0.65
+            },
+            {
+              "epoch": 2.5,
+              "val_bpb": 1.4448,
+              "train_bpb_sample": 1.4589,
+              "blimp_acc": 0.59
+            },
+            {
+              "epoch": 3.0,
+              "val_bpb": 1.439,
+              "train_bpb_sample": 1.4556,
+              "blimp_acc": 0.58
+            }
+          ],
+          "best_val_bpb": 1.439,
+          "best_epoch": 3.0,
+          "overfit_watch_triggered": false,
+          "overfit_past_best": false,
+          "blimp_acc": 0.58,
+          "blimp_cats": {
+            "sv_agree": 0.45,
+            "det_num": 0.45,
+            "past_tense": 0.85,
+            "anaphor": 0.55,
+            "neg_aux": 0.6
+          },
+          "tok_rep4_pen_1_0": 0.0,
+          "tok_rep4_pen_1_5_ws_exempt": 0.0,
+          "word_rep4_pen_1_0": 0.0,
+          "word_rep4_pen_1_5_ws_exempt": 0.0,
+          "conformal_auroc": 0.9946,
+          "perplexity_auroc": 1.0,
+          "tokens_processed": 71112512,
+          "tokens_per_sec": 2847365.8,
+          "train_wall_s": 24.97,
+          "train_joules": 6099.697,
+          "sample_text": "quiz. The farmer to get it?\" Tim said he had an ideadsed every day and the kitchen done this who loved her cake might for Sam's room without his friends, OK!\""
+        }
+      ]
+    }
+  }
+}

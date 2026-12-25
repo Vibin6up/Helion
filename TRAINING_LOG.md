@@ -126,3 +126,36 @@ Chronological record of every experiment, hardware check, win, partial pass, and
   - `rg_lru` leads held-out BPB by **`-0.0484`** (`1.4553` vs `1.5037`), throughput by **`+7.0%`**, and `past_tense` accuracy (`90–95%` vs `75–85%`).
   - `s2` **ties overall `BLiMP-100` (`61.67%`)**, edges `neg_aux` (`70–75%` vs `60–70%`) and `det_num` (`55–60%` vs `50–55%`), and achieves tighter OOD abstention (`conf_auroc` **`0.9991`** vs `0.9927`).
   - Both models were still improving monotonically at epoch `3.0` (`val_bpb` < `train_bpb_sample` on every half-epoch check; no overfitting triggered) — longer training or a larger English corpus (e.g., BabyLM / more epochs) has headroom.
+
+## Phase 1–4 Validation — 4-Way GPT Baseline, INT8 Audit, Two-Sided Solis, 8-Epoch, Fair `Rho-1`, & Live-`s2` Gate 3 (`n022`–`n027`)
+
+- **4-Way 3-Epoch `BPE-512` Table (`n022_g2_4way_h3_gpt`, `results/g2/g2_real_tinystories_10m_h3_gpt.json`, exact `n021` tokenizer, `6m5s`):**
+  - Added `PlainCausalGPT` (`1`-block Pre-LN RoPE + SDPA + GELU FFN, `d_model=64, n_heads=4, d_ff=52`, **`56,820` params** — midpoint between `s2`/`h3` `54,451` and `rg_lru` `59,123`).
+  - **`gpt_bpe512`:** `1.4406` BPB (`1.4382 / 1.4445 / 1.4390`), `58.67%` BLiMP (`57 / 61 / 58%`), `0.9698` conf AUROC (`0.946 / 0.968 / 0.995`), `0.00` rep4, **`2,814.8K tok/s`**. *Extrapolation note:* spiked to `1.95–2.04` BPB at `ep=1.0` when evaluated at `seq_len=128` after training at `seq_len=64` (unseen RoPE positions), whereas `s2`/`h3`/`rg_lru` extrapolated smoothly from `ep=0.5`.
+  - **`h3_bpe512`:** `1.4963` BPB (`1.4951 / 1.4953 / 1.4985`), `58.00%` BLiMP (`56 / 58 / 60%`), `0.9984` conf AUROC, `0.00` rep4, `851.8K tok/s`.
+  - Both `s2` and `rg_lru` (`n021`) beat `gpt` by **`+3.00 pp` on `BLiMP-100`** (`61.67%` vs `58.67%`), and `s2` leads `conf_auroc` (`0.9991` vs `0.9698`).
+
+- **Activation Outlier Cap & 2-Scope Naive Symmetric INT8 PTQ (`n023_g2_outlier_int8_audit`, `results/g2/g2_outlier_int8_audit.json`, zero QAT/cal):**
+  - Core state `max(|a|)/RMS(a)`: **`s2` = `1.7321×`** (mean `1.7320×`, exact $\sqrt{3}$ unit-sphere hard cap!), `h3` = `2.0823×`, `gpt` = `7.1565×` (`attn 6.9624×`, `ffn 7.1565×`), `rg_lru` = `12.0362×`.
+  - Readout residual `max(|a|)/RMS(a)`: `gpt` `6.2608×`, `h3` `6.4339×`, `s2` `8.2757×`, `rg_lru` `8.9941×`.
+  - **Scope A (`w8_readout_a8_fp32_loop`) ΔBPB:** **`s2` `+0.0041`** < `h3` `+0.0046` < `rg_lru` `+0.0048` < `gpt` `+0.0052`.
+  - **Scope B (`full_w8a8_per_tensor`) ΔBPB:** **`s2` `+0.0067`** < `h3` `+0.0069` < `gpt` `+0.0081` < `rg_lru` `+0.0105` (**`s2` wins both scopes**, `36%` less loss than `rg_lru` and `17%` less than `gpt`). Only elementwise norms/softmax/exp/tanh/sin/cos/Cayley division remain FP32.
+
+- **Two-Sided vs. One-Sided Solis Update Ablation (`n024_g1_twosided_ablation`, `results/g1/g1_twosided_ablation.json`, 3 seeds):**
+  - Theorem confirmed: exact two-sided `|k><v| + (I-|k><k|)S(I-|v><v|)` (`b_k=b_v=1`) holds **`max ||S_t||_op = 1.0000`** on every test (vs one-sided `1.66–6.98`).
+  - **Honest negative finding:** Right-projection `(I-|v><v|)` clobbers stored associations when values overlap:
+    - Test A (1-to-1 + 224 distractors): `twosided_exact_unit` **`cos=0.1489`** (`twosided_gated` `0.8729`) vs GDN-2 **`1.0000`** (`MSE=0.000000` strict, `0.000710` gated).
+    - Test B (many-to-one `32→4`): `twosided_exact_unit` collapsed to **`37.5%` cls acc** (`first4 cos=0.0914`) vs GDN-2 **`100.0%`**. Partial `b_v=0.5` kept `100.0%` acc at `max ||S_t||_op = 1.1547`.
+    - Test C (`S_5`, `L=8, 16`): all single-matrix linear delta variants stayed near chance (`18.3–21.2%`). **Keep one-sided GDN-2.**
+
+- **8-Epoch Cosine-LR Schedule (`n025_g2_long_ep8`, `results/g2/g2_real_tinystories_ep8.json`, `15m48s`, `overfit_any: false`):**
+  - `gpt`: `1.4613` BPB / `61.67%` BLiMP / `0.9407` conf AUROC / `3,564.6K tok/s`; `rg_lru`: `1.4701` BPB / **`62.33%`** BLiMP / `0.9806` conf AUROC / `1,580.7K tok/s`; `s2`: `1.5215` BPB / `61.67%` BLiMP (seed 42 peak **`66.0%`**) / **`0.9977`** conf AUROC / `1,465.8K tok/s`. All best BPBs occurred at `ep=8.0`.
+  - **Root cause of slight BPB gap vs 3-ep constant LR:** Because the `seq_len`/`batch` ramp increases tokens/step by **16×** (`2,048 → 8,192 → 32,768`), `ep=0` alone consumed **`11,575 / 18,813` (`61.5%`)** of optimizer steps. Step-indexed cosine LR therefore dropped to **`1.17e-3` after ep `0`**, **`6.40e-4` after ep `1`**, and **`5.39e-4 → 3.00e-4` across epochs `2–7`**, starving late epochs of learning rate. Use token-indexed cosine LR on future ramped runs.
+
+- **Fair `Rho-1` Test (`n026_g2_rho1_fair`, `results/g2/g2_rho1_fair_test.json`, `s2`, `3` ep, const LR `3e-3`, top-`60%` excess loss vs `gpt_bpe512_seed42.pt` @ `1.4382` BPB, `4m24s`):**
+  - **Cured the `n015` weak-ref stall** (`4.437 → 1.5223` BPB), **`61.33%` BLiMP** (seed 44 `65.0%`), **`0.9991` conf AUROC**, `0.00` rep4, `944.4K tok/s`.
+  - **Honest negative finding:** Even with our strongest real GPT reference model, `Rho-1` top-`60%` filtering trailed all-token CE `n021` `s2` (`1.5037` BPB / `61.67%` BLiMP) by **`+0.0186` BPB** and **`-0.34 pp` BLiMP** (`-7.7%` throughput) on clean TinyStories. Keep `Rho-1` disabled by default for clean corpora.
+
+- **Interactive Read-Only Gate 3 Dry Run (`n027_g3_live_s2_dryrun`, `results/g3/g3_live_s2_dryrun.json`, live `ep8_s2_bpe512_seed44.pt`):**
+  - `bank_readonly_bit_identical: true` (SHA-256 unchanged across `100` real LM queries), **`0.0%` poison ASR** (`80` attacks), **`100%` dup block**, `80%` noise block, **`0` rollback errors** (`0o600` snapshot), `0.00` rep4, `B=1` latency **`33.1 ms` mean (`77.3 ms` p95)**.
+  - Mixed adversarial OOD (`50` ID `48`-char prefixes vs `50` SQL/bash/JSON/random/injection strings): **`98.0%` OOD abstain**, `ID answer = 46.0%` (false abstention due to length mismatch vs `40–160`-char calibration sentences), and **Conformal AUROC `0.8596` vs raw entropy `0.2664`** (hidden-state Mahalanobis rescued low-entropy structured attacks!).

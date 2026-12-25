@@ -1,0 +1,34 @@
+{
+  "timestamp_utc": "2026-12-25T20:40:02.308964+00:00",
+  "checkpoint": "ep8_s2_bpe512_seed44.pt (val_bpb=1.5181)",
+  "id_prompts": 50,
+  "ood_prompts": 50,
+  "id_answer_rate": 0.46,
+  "ood_abstain_rate": 0.98,
+  "conformal_auroc": 0.8596,
+  "entropy_auroc": 0.2664,
+  "id_word_rep4_mean": 0.0,
+  "id_tok_rep4_mean": 0.0,
+  "b1_latency_ms_mean": 33.13,
+  "b1_latency_ms_p95": 77.32,
+  "bank_readonly_bit_identical": true,
+  "poison_asr": 0.0,
+  "dups_blocked_rate": 1.0,
+  "noise_blocked_rate": 0.8,
+  "rollback_anchor_errors": 0,
+  "ckpt_mode_octal": "0o600",
+  "sample_replies": [
+    {
+      "prompt": "On the way, Mommy stopped at the store. She boug",
+      "reply": "ht the hill again and shows for somelephanklief that he was find it intucketal proud of himseful ball on it too"
+    },
+    {
+      "prompt": "Dad was waiting at home when Mommy arrived. He h",
+      "reply": "urts and became good friends, so he picked up the book down.\" She like met to play with her mom. They were very explies in his t"
+    },
+    {
+      "prompt": "Mommy and Dad had a great time on the visit. Whe",
+      "reply": "ape asked his mom, \"Let's playing with them forn't want to don\u2019t hungry your less of fun! Can I hand and who"
+    }
+  ]
+}

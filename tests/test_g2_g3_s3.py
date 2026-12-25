@@ -19,12 +19,15 @@ from helion.english_lm import (
     ByteTokenizer,
     ConformalAbstentionGate,
     HelionSolisLM,
+    PlainCausalGPT,
     TinyBPETokenizer,
     blimp_minimal_pairs,
+    build_english_lm,
     build_slow_english_corpus,
     load_real_corpus,
     word_rep4,
 )
+from helion.solis_upgrades import two_sided_projection_sequential
 from helion.lorentz_core import LorentzH3Core
 from helion.models import HelionF1Module
 from helion.ncu_ingest import REQUIRED_NCU_METRICS, check_ncu_regression, parse_ncu_csv
@@ -146,6 +149,66 @@ class TestG2G3S3(unittest.TestCase):
         parsed = parse_ncu_csv(csv_txt)
         k = next(iter(parsed["kernels"].values()))
         self.assertEqual(k["smsp__warp_issue_stalled_math_pipe_throttle_per_warp_active.pct"]["value"], 18.5)
+
+    def test_07_plain_causal_gpt_param_match_and_forward(self) -> None:
+        m = build_english_lm(512, "gpt", d_model=64, k_inner=2).cuda()
+        self.assertIsInstance(m, PlainCausalGPT)
+        n_params = sum(p.numel() for p in m.parameters())
+        self.assertGreaterEqual(n_params, 50_000)
+        self.assertLessEqual(n_params, 62_000)
+        for seq_len in (64, 128):
+            x = torch.randint(0, 512, (2, seq_len), device="cuda")
+            h = m.forward_hidden(x)
+            y = m(x)
+            self.assertEqual(h.shape, (2, seq_len, 64))
+            self.assertEqual(y.shape, (2, seq_len, 512))
+        gen, rep4 = m.generate([1, 2, 3, 4], max_new_tokens=16, rep_penalty=1.5)
+        self.assertEqual(len(gen), 16)
+        self.assertGreaterEqual(rep4, 0.0)
+
+    def test_08_twosided_solis_op_norm_bound(self) -> None:
+        torch.manual_seed(77)
+        b_sz, t_len, d_k, d_v = 4, 48, 32, 32
+        k = F.normalize(torch.randn(b_sz, t_len, d_k, device="cuda"), dim=-1)
+        v = F.normalize(torch.randn(b_sz, t_len, d_v, device="cuda"), dim=-1)
+        ones = torch.ones((b_sz, t_len, 1), device="cuda")
+        _, max_op = two_sided_projection_sequential(k, v, ones, ones, ones, ones, return_max_op_norm=True)
+        self.assertLessEqual(max_op, 1.0 + 1e-5)
+
+        # Exact orthonormal 1-to-1 recall
+        q_mat, _ = torch.linalg.qr(torch.randn(d_k, d_k, device="cuda", dtype=torch.float64))
+        basis = q_mat.to(torch.float32)
+        kf = basis[:16].unsqueeze(0).expand(2, -1, -1)
+        vf = basis[16:32].unsqueeze(0).expand(2, -1, -1)
+        o16 = torch.ones((2, 16, 1), device="cuda")
+        st = two_sided_projection_sequential(kf, vf, o16, o16, o16, o16)
+        pred = torch.bmm(kf, st)
+        cos = float(F.cosine_similarity(pred.reshape(-1, d_v), vf.reshape(-1, d_v), dim=-1).mean().item())
+        self.assertGreater(cos, 0.999)
+
+    def test_09_discord_lab_lm_readonly_and_abstain(self) -> None:
+        tok = ByteTokenizer()
+        lm = build_english_lm(256, "s2", d_model=64, k_inner=2).cuda()
+        lab = HelionDiscordLab(max_channels=16, device="cuda")
+        lab.attach_lm(lm, tok)
+        # Fit gate on simple English phrases
+        id_texts = [f"The small cat walked home near the river {i}." for i in range(30)]
+        feats, ents = [], []
+        for s in id_texts:
+            ft, ent = lab.extract_lm_features(s)
+            feats.append(ft)
+            ents.append(ent)
+        lab.fit_abstention(np.stack(feats), np.asarray(ents))
+
+        snap = lab.bank.m_assoc.clone()
+        r_id = lab.handle_lm_query("The small cat walked home.", max_new_tokens=8, rep_penalty=1.5)
+        self.assertIn(r_id.action, ("answered", "abstain_ood"))
+        # Force extreme OOD abstention check using direct high-noise threshold test
+        lab.abstention.q_thresh = -1.0
+        r_ood = lab.handle_lm_query("zxq!@#$%^&*() 0xdeadbeef", max_new_tokens=8)
+        self.assertEqual(r_ood.action, "abstain_ood")
+        self.assertEqual(r_ood.reply, "I don't know yet.")
+        self.assertTrue(torch.equal(snap, lab.bank.m_assoc))
 
 
 if __name__ == "__main__":

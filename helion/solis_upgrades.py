@@ -51,6 +51,54 @@ def gdn2_sequential(
     return state
 
 
+def two_sided_projection_sequential(
+    k: Tensor,
+    v: Tensor,
+    alpha: Tensor,
+    b_k: Tensor,
+    b_v: Tensor,
+    w_write: Tensor,
+    s0: Tensor | None = None,
+    return_max_op_norm: bool = False,
+) -> Tensor | tuple[Tensor, float]:
+    """Two-sided projection associative update in Solis convention (S: [B, D_k, D_v]).
+
+    S_t = alpha_t * (I - b_k k_t k_t^T) S_{t-1} (I - b_v v_t v_t^T) + w_t * k_t v_t^T
+    with unit-normalized k_t and v_t. When alpha=b_k=b_v=w=1, this yields the exact
+    |k><v| + (I - |k><k|) S (I - |v><v|) update proving ||S_t||_op <= 1.0 without RMSNorm.
+    Setting b_v=0 recovers the standard one-sided GDN-2 update.
+    """
+    b_sz, t_len, d_k = k.shape
+    d_v = v.shape[-1]
+    k_u = F.normalize(k, dim=-1)
+    v_u = F.normalize(v, dim=-1)
+    state = torch.zeros((b_sz, d_k, d_v), dtype=k.dtype, device=k.device) if s0 is None else s0.clone()
+    max_op = 0.0
+    if return_max_op_norm:
+        max_op = float(torch.linalg.svdvals(state.to(torch.float32)).max().item()) if state.numel() > 0 else 0.0
+    for t in range(t_len):
+        kt = k_u[:, t, :]       # [B, D_k]
+        vt = v_u[:, t, :]       # [B, D_v]
+        at = alpha[:, t, :]     # [B, 1]
+        bk = b_k[:, t, :]       # [B, 1]
+        bv = b_v[:, t, :]       # [B, 1]
+        wt = w_write[:, t, :]   # [B, 1]
+        # Left projection: S1 = S - bk * k (k^T S)
+        k_s = torch.bmm(kt.unsqueeze(1), state)  # [B, 1, D_v]
+        s1 = state - bk.unsqueeze(-1) * torch.bmm(kt.unsqueeze(-1), k_s)
+        # Right projection: S2 = S1 - bv * (S1 v) v^T
+        s1_v = torch.bmm(s1, vt.unsqueeze(-1))   # [B, D_k, 1]
+        s2 = s1 - bv.unsqueeze(-1) * torch.bmm(s1_v, vt.unsqueeze(1))
+        state = at.unsqueeze(-1) * s2 + wt.unsqueeze(-1) * torch.bmm(kt.unsqueeze(-1), vt.unsqueeze(1))
+        if return_max_op_norm:
+            cur = float(torch.linalg.svdvals(state.to(torch.float32)).max().item())
+            if cur > max_op:
+                max_op = cur
+    if return_max_op_norm:
+        return state, max_op
+    return state
+
+
 def gdn2_chunkwise_wy(
     k: Tensor,
     v: Tensor,

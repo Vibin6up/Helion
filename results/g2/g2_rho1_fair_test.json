@@ -1,0 +1,243 @@
+{
+  "timestamp_utc": "2026-12-25T20:39:44.010168+00:00",
+  "corpus": {
+    "source": "tinystories_10m_train.txt+tinystories_valid.txt",
+    "train_words": 11297170,
+    "val_words": 4408708,
+    "train_bytes": 56898270,
+    "val_bytes": 22198075
+  },
+  "seeds": [
+    42,
+    43,
+    44
+  ],
+  "epochs": 3,
+  "lr": 0.003,
+  "lr_schedule": "constant",
+  "rho1_enabled": true,
+  "rho1_ref_kind": "gpt",
+  "rho1_ref_ckpt": "gpt_bpe512_seed42.pt",
+  "rho1_keep_frac": 0.6,
+  "whitespace_exempt_rep_penalty": true,
+  "eta_projection": {
+    "measured_mean_tokens_per_sec": 944220.6,
+    "measured_bpe_tokens_per_word": 2.098,
+    "est_10m_words_1model_3ep_1seed_min": 1.11,
+    "est_10m_words_s2_vs_rglru_3ep_3seeds_min": 6.67
+  },
+  "results": {
+    "s2_bpe512": {
+      "vocab_size": 512,
+      "core_kind": "s2",
+      "param_count": 54451,
+      "best_val_bpb_mean": 1.5223,
+      "blimp_acc_mean": 0.6133,
+      "conformal_auroc_mean": 0.9991,
+      "perplexity_auroc_mean": 1.0,
+      "tokens_per_sec_mean": 944365.2,
+      "tok_rep4_pen_1_5_ws_exempt_mean": 0.0,
+      "word_rep4_pen_1_5_ws_exempt_mean": 0.0,
+      "overfit_any": false,
+      "overfit_past_best_any": false,
+      "sample_seed0": "voice came intse for the wallet. It is not spin and envey to be make it?\" But he asked his mom said \"Herents from that day on!\"\nSara looked at everwer. The",
+      "runs": [
+        {
+          "seed": 42,
+          "param_count": 54451,
+          "history": [
+            {
+              "epoch": 0.5,
+              "val_bpb": 1.6282,
+              "train_bpb_sample": 1.6378,
+              "blimp_acc": 0.59
+            },
+            {
+              "epoch": 1.0,
+              "val_bpb": 1.5708,
+              "train_bpb_sample": 1.5802,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 1.5,
+              "val_bpb": 1.539,
+              "train_bpb_sample": 1.5513,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 2.0,
+              "val_bpb": 1.5339,
+              "train_bpb_sample": 1.5439,
+              "blimp_acc": 0.6
+            },
+            {
+              "epoch": 2.5,
+              "val_bpb": 1.5225,
+              "train_bpb_sample": 1.5328,
+              "blimp_acc": 0.62
+            },
+            {
+              "epoch": 3.0,
+              "val_bpb": 1.52,
+              "train_bpb_sample": 1.5304,
+              "blimp_acc": 0.6
+            }
+          ],
+          "best_val_bpb": 1.52,
+          "best_epoch": 3.0,
+          "overfit_watch_triggered": false,
+          "overfit_past_best": false,
+          "blimp_acc": 0.6,
+          "blimp_cats": {
+            "sv_agree": 0.45,
+            "det_num": 0.55,
+            "past_tense": 0.9,
+            "anaphor": 0.5,
+            "neg_aux": 0.6
+          },
+          "tok_rep4_pen_1_0": 0.0,
+          "tok_rep4_pen_1_5_ws_exempt": 0.0,
+          "word_rep4_pen_1_0": 0.0,
+          "word_rep4_pen_1_5_ws_exempt": 0.0,
+          "conformal_auroc": 0.9997,
+          "perplexity_auroc": 1.0,
+          "tokens_processed": 71112512,
+          "tokens_per_sec": 956767.2,
+          "train_wall_s": 74.33,
+          "train_joules": 17114.041,
+          "sample_text": "voice came intse for the wallet. It is not spin and envey to be make it?\" But he asked his mom said \"Herents from that day on!\"\nSara looked at everwer. The"
+        },
+        {
+          "seed": 43,
+          "param_count": 54451,
+          "history": [
+            {
+              "epoch": 0.5,
+              "val_bpb": 1.6379,
+              "train_bpb_sample": 1.6471,
+              "blimp_acc": 0.57
+            },
+            {
+              "epoch": 1.0,
+              "val_bpb": 1.5765,
+              "train_bpb_sample": 1.5844,
+              "blimp_acc": 0.57
+            },
+            {
+              "epoch": 1.5,
+              "val_bpb": 1.5476,
+              "train_bpb_sample": 1.5535,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 2.0,
+              "val_bpb": 1.5374,
+              "train_bpb_sample": 1.5434,
+              "blimp_acc": 0.59
+            },
+            {
+              "epoch": 2.5,
+              "val_bpb": 1.5279,
+              "train_bpb_sample": 1.5347,
+              "blimp_acc": 0.6
+            },
+            {
+              "epoch": 3.0,
+              "val_bpb": 1.5249,
+              "train_bpb_sample": 1.5311,
+              "blimp_acc": 0.59
+            }
+          ],
+          "best_val_bpb": 1.5249,
+          "best_epoch": 3.0,
+          "overfit_watch_triggered": false,
+          "overfit_past_best": false,
+          "blimp_acc": 0.59,
+          "blimp_cats": {
+            "sv_agree": 0.45,
+            "det_num": 0.55,
+            "past_tense": 0.85,
+            "anaphor": 0.5,
+            "neg_aux": 0.6
+          },
+          "tok_rep4_pen_1_0": 0.0328,
+          "tok_rep4_pen_1_5_ws_exempt": 0.0,
+          "word_rep4_pen_1_0": 0.0,
+          "word_rep4_pen_1_5_ws_exempt": 0.0,
+          "conformal_auroc": 1.0,
+          "perplexity_auroc": 1.0,
+          "tokens_processed": 71112512,
+          "tokens_per_sec": 947566.8,
+          "train_wall_s": 75.05,
+          "train_joules": 17653.62,
+          "sample_text": "voice.\n\n\n\nOne day attast on the park when he got back tos and looked harry for his shiny flew dadder! What's \nThe moral of their mom didn't know that was"
+        },
+        {
+          "seed": 44,
+          "param_count": 54451,
+          "history": [
+            {
+              "epoch": 0.5,
+              "val_bpb": 1.6279,
+              "train_bpb_sample": 1.6425,
+              "blimp_acc": 0.57
+            },
+            {
+              "epoch": 1.0,
+              "val_bpb": 1.571,
+              "train_bpb_sample": 1.5835,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 1.5,
+              "val_bpb": 1.5446,
+              "train_bpb_sample": 1.5565,
+              "blimp_acc": 0.62
+            },
+            {
+              "epoch": 2.0,
+              "val_bpb": 1.5343,
+              "train_bpb_sample": 1.5451,
+              "blimp_acc": 0.63
+            },
+            {
+              "epoch": 2.5,
+              "val_bpb": 1.5242,
+              "train_bpb_sample": 1.5358,
+              "blimp_acc": 0.65
+            },
+            {
+              "epoch": 3.0,
+              "val_bpb": 1.5219,
+              "train_bpb_sample": 1.5323,
+              "blimp_acc": 0.65
+            }
+          ],
+          "best_val_bpb": 1.5219,
+          "best_epoch": 3.0,
+          "overfit_watch_triggered": false,
+          "overfit_past_best": false,
+          "blimp_acc": 0.65,
+          "blimp_cats": {
+            "sv_agree": 0.45,
+            "det_num": 0.6,
+            "past_tense": 0.95,
+            "anaphor": 0.6,
+            "neg_aux": 0.65
+          },
+          "tok_rep4_pen_1_0": 0.0,
+          "tok_rep4_pen_1_5_ws_exempt": 0.0,
+          "word_rep4_pen_1_0": 0.0,
+          "word_rep4_pen_1_5_ws_exempt": 0.0,
+          "conformal_auroc": 0.9976,
+          "perplexity_auroc": 1.0,
+          "tokens_processed": 71112512,
+          "tokens_per_sec": 928761.5,
+          "train_wall_s": 76.57,
+          "train_joules": 17991.538,
+          "sample_text": "kept.\nOne day, the bird had got it to Tim said yellow all of her for landal and sorry! They don't wants when she looked at excited with mady strangerouse!\" J"
+        }
+      ]
+    }
+  }
+}

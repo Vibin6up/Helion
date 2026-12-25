@@ -1,0 +1,1207 @@
+{
+  "timestamp_utc": "2026-12-25T20:35:03.928150+00:00",
+  "corpus": {
+    "source": "tinystories_10m_train.txt+tinystories_valid.txt",
+    "train_words": 11297170,
+    "val_words": 4408708,
+    "train_bytes": 56898270,
+    "val_bytes": 22198075
+  },
+  "seeds": [
+    42,
+    43,
+    44
+  ],
+  "epochs": 8,
+  "lr": 0.003,
+  "lr_schedule": "cosine",
+  "rho1_enabled": false,
+  "rho1_ref_kind": null,
+  "rho1_ref_ckpt": null,
+  "rho1_keep_frac": null,
+  "whitespace_exempt_rep_penalty": true,
+  "eta_projection": {
+    "measured_mean_tokens_per_sec": 1880393.6,
+    "measured_bpe_tokens_per_word": 2.098,
+    "est_10m_words_1model_3ep_1seed_min": 0.56,
+    "est_10m_words_s2_vs_rglru_3ep_3seeds_min": 3.35
+  },
+  "results": {
+    "s2_bpe512": {
+      "vocab_size": 512,
+      "core_kind": "s2",
+      "param_count": 54451,
+      "best_val_bpb_mean": 1.5215,
+      "blimp_acc_mean": 0.6167,
+      "conformal_auroc_mean": 0.9977,
+      "perplexity_auroc_mean": 1.0,
+      "tokens_per_sec_mean": 1465763.0,
+      "tok_rep4_pen_1_5_ws_exempt_mean": 0.0,
+      "word_rep4_pen_1_5_ws_exempt_mean": 0.0,
+      "overfit_any": false,
+      "overfit_past_best_any": false,
+      "sample_seed0": "keep the castle.\" She loved to met inside. He did not know what she could beliding?\" Bob asked his mom saw a loud night! Then some pull and bigger hunft,",
+      "runs": [
+        {
+          "seed": 42,
+          "param_count": 54451,
+          "history": [
+            {
+              "epoch": 0.5,
+              "val_bpb": 1.6405,
+              "train_bpb_sample": 1.6538,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 1.0,
+              "val_bpb": 1.5642,
+              "train_bpb_sample": 1.5769,
+              "blimp_acc": 0.65
+            },
+            {
+              "epoch": 1.5,
+              "val_bpb": 1.5454,
+              "train_bpb_sample": 1.5549,
+              "blimp_acc": 0.64
+            },
+            {
+              "epoch": 2.0,
+              "val_bpb": 1.5368,
+              "train_bpb_sample": 1.5472,
+              "blimp_acc": 0.67
+            },
+            {
+              "epoch": 2.5,
+              "val_bpb": 1.5321,
+              "train_bpb_sample": 1.5421,
+              "blimp_acc": 0.62
+            },
+            {
+              "epoch": 3.0,
+              "val_bpb": 1.5314,
+              "train_bpb_sample": 1.5402,
+              "blimp_acc": 0.65
+            },
+            {
+              "epoch": 3.5,
+              "val_bpb": 1.5297,
+              "train_bpb_sample": 1.5392,
+              "blimp_acc": 0.64
+            },
+            {
+              "epoch": 4.0,
+              "val_bpb": 1.529,
+              "train_bpb_sample": 1.5383,
+              "blimp_acc": 0.63
+            },
+            {
+              "epoch": 4.5,
+              "val_bpb": 1.5276,
+              "train_bpb_sample": 1.5362,
+              "blimp_acc": 0.66
+            },
+            {
+              "epoch": 5.0,
+              "val_bpb": 1.5266,
+              "train_bpb_sample": 1.5353,
+              "blimp_acc": 0.66
+            },
+            {
+              "epoch": 5.5,
+              "val_bpb": 1.5248,
+              "train_bpb_sample": 1.5339,
+              "blimp_acc": 0.66
+            },
+            {
+              "epoch": 6.0,
+              "val_bpb": 1.5242,
+              "train_bpb_sample": 1.5334,
+              "blimp_acc": 0.65
+            },
+            {
+              "epoch": 6.5,
+              "val_bpb": 1.523,
+              "train_bpb_sample": 1.5317,
+              "blimp_acc": 0.65
+            },
+            {
+              "epoch": 7.0,
+              "val_bpb": 1.522,
+              "train_bpb_sample": 1.531,
+              "blimp_acc": 0.65
+            },
+            {
+              "epoch": 7.5,
+              "val_bpb": 1.5211,
+              "train_bpb_sample": 1.5295,
+              "blimp_acc": 0.65
+            },
+            {
+              "epoch": 8.0,
+              "val_bpb": 1.5202,
+              "train_bpb_sample": 1.5287,
+              "blimp_acc": 0.66
+            }
+          ],
+          "best_val_bpb": 1.5202,
+          "best_epoch": 8.0,
+          "overfit_watch_triggered": false,
+          "overfit_past_best": false,
+          "blimp_acc": 0.66,
+          "blimp_cats": {
+            "sv_agree": 0.55,
+            "det_num": 0.6,
+            "past_tense": 0.85,
+            "anaphor": 0.5,
+            "neg_aux": 0.8
+          },
+          "tok_rep4_pen_1_0": 0.0,
+          "tok_rep4_pen_1_5_ws_exempt": 0.0,
+          "word_rep4_pen_1_0": 0.0,
+          "word_rep4_pen_1_5_ws_exempt": 0.0,
+          "conformal_auroc": 1.0,
+          "perplexity_auroc": 1.0,
+          "tokens_processed": 189632832,
+          "tokens_per_sec": 1462571.2,
+          "train_wall_s": 129.66,
+          "train_joules": 31284.217,
+          "sample_text": "keep the castle.\" She loved to met inside. He did not know what she could beliding?\" Bob asked his mom saw a loud night! Then some pull and bigger hunft,"
+        },
+        {
+          "seed": 43,
+          "param_count": 54451,
+          "history": [
+            {
+              "epoch": 0.5,
+              "val_bpb": 1.6383,
+              "train_bpb_sample": 1.6498,
+              "blimp_acc": 0.58
+            },
+            {
+              "epoch": 1.0,
+              "val_bpb": 1.5712,
+              "train_bpb_sample": 1.5782,
+              "blimp_acc": 0.6
+            },
+            {
+              "epoch": 1.5,
+              "val_bpb": 1.5514,
+              "train_bpb_sample": 1.5558,
+              "blimp_acc": 0.58
+            },
+            {
+              "epoch": 2.0,
+              "val_bpb": 1.5445,
+              "train_bpb_sample": 1.5501,
+              "blimp_acc": 0.58
+            },
+            {
+              "epoch": 2.5,
+              "val_bpb": 1.5387,
+              "train_bpb_sample": 1.5445,
+              "blimp_acc": 0.57
+            },
+            {
+              "epoch": 3.0,
+              "val_bpb": 1.5382,
+              "train_bpb_sample": 1.5432,
+              "blimp_acc": 0.58
+            },
+            {
+              "epoch": 3.5,
+              "val_bpb": 1.5366,
+              "train_bpb_sample": 1.5419,
+              "blimp_acc": 0.59
+            },
+            {
+              "epoch": 4.0,
+              "val_bpb": 1.5349,
+              "train_bpb_sample": 1.5408,
+              "blimp_acc": 0.57
+            },
+            {
+              "epoch": 4.5,
+              "val_bpb": 1.5341,
+              "train_bpb_sample": 1.5391,
+              "blimp_acc": 0.59
+            },
+            {
+              "epoch": 5.0,
+              "val_bpb": 1.5328,
+              "train_bpb_sample": 1.5378,
+              "blimp_acc": 0.58
+            },
+            {
+              "epoch": 5.5,
+              "val_bpb": 1.5318,
+              "train_bpb_sample": 1.5366,
+              "blimp_acc": 0.57
+            },
+            {
+              "epoch": 6.0,
+              "val_bpb": 1.5305,
+              "train_bpb_sample": 1.5357,
+              "blimp_acc": 0.58
+            },
+            {
+              "epoch": 6.5,
+              "val_bpb": 1.5293,
+              "train_bpb_sample": 1.5346,
+              "blimp_acc": 0.59
+            },
+            {
+              "epoch": 7.0,
+              "val_bpb": 1.5284,
+              "train_bpb_sample": 1.5333,
+              "blimp_acc": 0.58
+            },
+            {
+              "epoch": 7.5,
+              "val_bpb": 1.5276,
+              "train_bpb_sample": 1.5329,
+              "blimp_acc": 0.58
+            },
+            {
+              "epoch": 8.0,
+              "val_bpb": 1.5262,
+              "train_bpb_sample": 1.531,
+              "blimp_acc": 0.58
+            }
+          ],
+          "best_val_bpb": 1.5262,
+          "best_epoch": 8.0,
+          "overfit_watch_triggered": false,
+          "overfit_past_best": false,
+          "blimp_acc": 0.58,
+          "blimp_cats": {
+            "sv_agree": 0.5,
+            "det_num": 0.55,
+            "past_tense": 0.75,
+            "anaphor": 0.5,
+            "neg_aux": 0.6
+          },
+          "tok_rep4_pen_1_0": 0.0,
+          "tok_rep4_pen_1_5_ws_exempt": 0.0,
+          "word_rep4_pen_1_0": 0.0,
+          "word_rep4_pen_1_5_ws_exempt": 0.0,
+          "conformal_auroc": 0.9994,
+          "perplexity_auroc": 1.0,
+          "tokens_processed": 189632832,
+          "tokens_per_sec": 1464851.3,
+          "train_wall_s": 129.46,
+          "train_joules": 31892.347,
+          "sample_text": "villan. It car and saw the tree were very happy!\n\n\n\n\nThengeddys tobooth nice say with kept handing on her dad when she could not feel in it did that heaked for a"
+        },
+        {
+          "seed": 44,
+          "param_count": 54451,
+          "history": [
+            {
+              "epoch": 0.5,
+              "val_bpb": 1.6308,
+              "train_bpb_sample": 1.6464,
+              "blimp_acc": 0.59
+            },
+            {
+              "epoch": 1.0,
+              "val_bpb": 1.5616,
+              "train_bpb_sample": 1.5765,
+              "blimp_acc": 0.59
+            },
+            {
+              "epoch": 1.5,
+              "val_bpb": 1.54,
+              "train_bpb_sample": 1.5545,
+              "blimp_acc": 0.59
+            },
+            {
+              "epoch": 2.0,
+              "val_bpb": 1.5361,
+              "train_bpb_sample": 1.5469,
+              "blimp_acc": 0.6
+            },
+            {
+              "epoch": 2.5,
+              "val_bpb": 1.5295,
+              "train_bpb_sample": 1.5419,
+              "blimp_acc": 0.59
+            },
+            {
+              "epoch": 3.0,
+              "val_bpb": 1.5288,
+              "train_bpb_sample": 1.5401,
+              "blimp_acc": 0.6
+            },
+            {
+              "epoch": 3.5,
+              "val_bpb": 1.5277,
+              "train_bpb_sample": 1.5392,
+              "blimp_acc": 0.59
+            },
+            {
+              "epoch": 4.0,
+              "val_bpb": 1.5257,
+              "train_bpb_sample": 1.5382,
+              "blimp_acc": 0.59
+            },
+            {
+              "epoch": 4.5,
+              "val_bpb": 1.5244,
+              "train_bpb_sample": 1.5368,
+              "blimp_acc": 0.6
+            },
+            {
+              "epoch": 5.0,
+              "val_bpb": 1.5241,
+              "train_bpb_sample": 1.5358,
+              "blimp_acc": 0.59
+            },
+            {
+              "epoch": 5.5,
+              "val_bpb": 1.5227,
+              "train_bpb_sample": 1.5347,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 6.0,
+              "val_bpb": 1.5223,
+              "train_bpb_sample": 1.5339,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 6.5,
+              "val_bpb": 1.5211,
+              "train_bpb_sample": 1.5327,
+              "blimp_acc": 0.59
+            },
+            {
+              "epoch": 7.0,
+              "val_bpb": 1.5204,
+              "train_bpb_sample": 1.5319,
+              "blimp_acc": 0.6
+            },
+            {
+              "epoch": 7.5,
+              "val_bpb": 1.5198,
+              "train_bpb_sample": 1.5312,
+              "blimp_acc": 0.6
+            },
+            {
+              "epoch": 8.0,
+              "val_bpb": 1.5181,
+              "train_bpb_sample": 1.5297,
+              "blimp_acc": 0.61
+            }
+          ],
+          "best_val_bpb": 1.5181,
+          "best_epoch": 8.0,
+          "overfit_watch_triggered": false,
+          "overfit_past_best": false,
+          "blimp_acc": 0.61,
+          "blimp_cats": {
+            "sv_agree": 0.5,
+            "det_num": 0.55,
+            "past_tense": 0.8,
+            "anaphor": 0.5,
+            "neg_aux": 0.7
+          },
+          "tok_rep4_pen_1_0": 0.0,
+          "tok_rep4_pen_1_5_ws_exempt": 0.0,
+          "word_rep4_pen_1_0": 0.0,
+          "word_rep4_pen_1_5_ws_exempt": 0.0,
+          "conformal_auroc": 0.9936,
+          "perplexity_auroc": 1.0,
+          "tokens_processed": 189632832,
+          "tokens_per_sec": 1469866.5,
+          "train_wall_s": 129.01,
+          "train_joules": 31795.423,
+          "sample_text": "kept find the car.\n\"Ben said to Timmy things and sackble play with his friends!\n\n\n\n\nMom sungeread for mom only eat in our beforevered himselower, they found"
+        }
+      ]
+    },
+    "rg_lru_bpe512": {
+      "vocab_size": 512,
+      "core_kind": "rg_lru",
+      "param_count": 59123,
+      "best_val_bpb_mean": 1.4701,
+      "blimp_acc_mean": 0.6233,
+      "conformal_auroc_mean": 0.9806,
+      "perplexity_auroc_mean": 1.0,
+      "tokens_per_sec_mean": 1580722.4,
+      "tok_rep4_pen_1_5_ws_exempt_mean": 0.0,
+      "word_rep4_pen_1_5_ws_exempt_mean": 0.0,
+      "overfit_any": false,
+      "overfit_past_best_any": false,
+      "sample_seed0": "keepery before.\" Sue had met decorations and enjoy. The bright okaybe here, laughing to showed it some pulling the chestlficul",
+      "runs": [
+        {
+          "seed": 42,
+          "param_count": 59123,
+          "history": [
+            {
+              "epoch": 0.5,
+              "val_bpb": 1.5855,
+              "train_bpb_sample": 1.5948,
+              "blimp_acc": 0.63
+            },
+            {
+              "epoch": 1.0,
+              "val_bpb": 1.5142,
+              "train_bpb_sample": 1.5231,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 1.5,
+              "val_bpb": 1.4922,
+              "train_bpb_sample": 1.5014,
+              "blimp_acc": 0.62
+            },
+            {
+              "epoch": 2.0,
+              "val_bpb": 1.484,
+              "train_bpb_sample": 1.4944,
+              "blimp_acc": 0.6
+            },
+            {
+              "epoch": 2.5,
+              "val_bpb": 1.4794,
+              "train_bpb_sample": 1.4888,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 3.0,
+              "val_bpb": 1.4781,
+              "train_bpb_sample": 1.4874,
+              "blimp_acc": 0.6
+            },
+            {
+              "epoch": 3.5,
+              "val_bpb": 1.476,
+              "train_bpb_sample": 1.4865,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 4.0,
+              "val_bpb": 1.4758,
+              "train_bpb_sample": 1.4846,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 4.5,
+              "val_bpb": 1.4744,
+              "train_bpb_sample": 1.4834,
+              "blimp_acc": 0.6
+            },
+            {
+              "epoch": 5.0,
+              "val_bpb": 1.4734,
+              "train_bpb_sample": 1.4828,
+              "blimp_acc": 0.6
+            },
+            {
+              "epoch": 5.5,
+              "val_bpb": 1.472,
+              "train_bpb_sample": 1.4815,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 6.0,
+              "val_bpb": 1.4708,
+              "train_bpb_sample": 1.4806,
+              "blimp_acc": 0.62
+            },
+            {
+              "epoch": 6.5,
+              "val_bpb": 1.4698,
+              "train_bpb_sample": 1.4797,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 7.0,
+              "val_bpb": 1.469,
+              "train_bpb_sample": 1.4784,
+              "blimp_acc": 0.62
+            },
+            {
+              "epoch": 7.5,
+              "val_bpb": 1.4687,
+              "train_bpb_sample": 1.4774,
+              "blimp_acc": 0.62
+            },
+            {
+              "epoch": 8.0,
+              "val_bpb": 1.468,
+              "train_bpb_sample": 1.477,
+              "blimp_acc": 0.62
+            }
+          ],
+          "best_val_bpb": 1.468,
+          "best_epoch": 8.0,
+          "overfit_watch_triggered": false,
+          "overfit_past_best": false,
+          "blimp_acc": 0.62,
+          "blimp_cats": {
+            "sv_agree": 0.45,
+            "det_num": 0.55,
+            "past_tense": 0.9,
+            "anaphor": 0.55,
+            "neg_aux": 0.65
+          },
+          "tok_rep4_pen_1_0": 0.0,
+          "tok_rep4_pen_1_5_ws_exempt": 0.0,
+          "word_rep4_pen_1_0": 0.0,
+          "word_rep4_pen_1_5_ws_exempt": 0.0,
+          "conformal_auroc": 0.9953,
+          "perplexity_auroc": 1.0,
+          "tokens_processed": 189632832,
+          "tokens_per_sec": 1575178.1,
+          "train_wall_s": 120.39,
+          "train_joules": 29666.062,
+          "sample_text": "keepery before.\" Sue had met decorations and enjoy. The bright okaybe here, laughing to showed it some pulling the chestlficul"
+        },
+        {
+          "seed": 43,
+          "param_count": 59123,
+          "history": [
+            {
+              "epoch": 0.5,
+              "val_bpb": 1.5893,
+              "train_bpb_sample": 1.5934,
+              "blimp_acc": 0.59
+            },
+            {
+              "epoch": 1.0,
+              "val_bpb": 1.5149,
+              "train_bpb_sample": 1.5223,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 1.5,
+              "val_bpb": 1.4947,
+              "train_bpb_sample": 1.5025,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 2.0,
+              "val_bpb": 1.4881,
+              "train_bpb_sample": 1.4958,
+              "blimp_acc": 0.6
+            },
+            {
+              "epoch": 2.5,
+              "val_bpb": 1.4819,
+              "train_bpb_sample": 1.4904,
+              "blimp_acc": 0.62
+            },
+            {
+              "epoch": 3.0,
+              "val_bpb": 1.4802,
+              "train_bpb_sample": 1.4886,
+              "blimp_acc": 0.62
+            },
+            {
+              "epoch": 3.5,
+              "val_bpb": 1.4798,
+              "train_bpb_sample": 1.4879,
+              "blimp_acc": 0.62
+            },
+            {
+              "epoch": 4.0,
+              "val_bpb": 1.4785,
+              "train_bpb_sample": 1.4864,
+              "blimp_acc": 0.63
+            },
+            {
+              "epoch": 4.5,
+              "val_bpb": 1.4773,
+              "train_bpb_sample": 1.4859,
+              "blimp_acc": 0.62
+            },
+            {
+              "epoch": 5.0,
+              "val_bpb": 1.4764,
+              "train_bpb_sample": 1.4849,
+              "blimp_acc": 0.64
+            },
+            {
+              "epoch": 5.5,
+              "val_bpb": 1.4755,
+              "train_bpb_sample": 1.4836,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 6.0,
+              "val_bpb": 1.4736,
+              "train_bpb_sample": 1.4825,
+              "blimp_acc": 0.63
+            },
+            {
+              "epoch": 6.5,
+              "val_bpb": 1.4733,
+              "train_bpb_sample": 1.4814,
+              "blimp_acc": 0.62
+            },
+            {
+              "epoch": 7.0,
+              "val_bpb": 1.4721,
+              "train_bpb_sample": 1.4814,
+              "blimp_acc": 0.62
+            },
+            {
+              "epoch": 7.5,
+              "val_bpb": 1.4717,
+              "train_bpb_sample": 1.4803,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 8.0,
+              "val_bpb": 1.4707,
+              "train_bpb_sample": 1.4802,
+              "blimp_acc": 0.64
+            }
+          ],
+          "best_val_bpb": 1.4707,
+          "best_epoch": 8.0,
+          "overfit_watch_triggered": false,
+          "overfit_past_best": false,
+          "blimp_acc": 0.64,
+          "blimp_cats": {
+            "sv_agree": 0.5,
+            "det_num": 0.55,
+            "past_tense": 0.95,
+            "anaphor": 0.5,
+            "neg_aux": 0.7
+          },
+          "tok_rep4_pen_1_0": 0.0,
+          "tok_rep4_pen_1_5_ws_exempt": 0.0,
+          "word_rep4_pen_1_0": 0.0,
+          "word_rep4_pen_1_5_ws_exempt": 0.0,
+          "conformal_auroc": 0.9515,
+          "perplexity_auroc": 1.0,
+          "tokens_processed": 189632832,
+          "tokens_per_sec": 1582853.5,
+          "train_wall_s": 119.8,
+          "train_joules": 29570.383,
+          "sample_text": "village cold. \nThen onift by every day and othersbre what idea say with the lot of fun playing in her toy box!\nTimmy went to their moment and said, \"Let"
+        },
+        {
+          "seed": 44,
+          "param_count": 59123,
+          "history": [
+            {
+              "epoch": 0.5,
+              "val_bpb": 1.5888,
+              "train_bpb_sample": 1.596,
+              "blimp_acc": 0.6
+            },
+            {
+              "epoch": 1.0,
+              "val_bpb": 1.5135,
+              "train_bpb_sample": 1.5216,
+              "blimp_acc": 0.59
+            },
+            {
+              "epoch": 1.5,
+              "val_bpb": 1.495,
+              "train_bpb_sample": 1.4986,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 2.0,
+              "val_bpb": 1.4887,
+              "train_bpb_sample": 1.493,
+              "blimp_acc": 0.58
+            },
+            {
+              "epoch": 2.5,
+              "val_bpb": 1.4825,
+              "train_bpb_sample": 1.4863,
+              "blimp_acc": 0.58
+            },
+            {
+              "epoch": 3.0,
+              "val_bpb": 1.4809,
+              "train_bpb_sample": 1.4855,
+              "blimp_acc": 0.59
+            },
+            {
+              "epoch": 3.5,
+              "val_bpb": 1.48,
+              "train_bpb_sample": 1.4845,
+              "blimp_acc": 0.59
+            },
+            {
+              "epoch": 4.0,
+              "val_bpb": 1.4789,
+              "train_bpb_sample": 1.4833,
+              "blimp_acc": 0.59
+            },
+            {
+              "epoch": 4.5,
+              "val_bpb": 1.4782,
+              "train_bpb_sample": 1.4824,
+              "blimp_acc": 0.59
+            },
+            {
+              "epoch": 5.0,
+              "val_bpb": 1.4767,
+              "train_bpb_sample": 1.4812,
+              "blimp_acc": 0.6
+            },
+            {
+              "epoch": 5.5,
+              "val_bpb": 1.4754,
+              "train_bpb_sample": 1.4799,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 6.0,
+              "val_bpb": 1.4743,
+              "train_bpb_sample": 1.4794,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 6.5,
+              "val_bpb": 1.4736,
+              "train_bpb_sample": 1.478,
+              "blimp_acc": 0.6
+            },
+            {
+              "epoch": 7.0,
+              "val_bpb": 1.473,
+              "train_bpb_sample": 1.4769,
+              "blimp_acc": 0.6
+            },
+            {
+              "epoch": 7.5,
+              "val_bpb": 1.4724,
+              "train_bpb_sample": 1.4766,
+              "blimp_acc": 0.6
+            },
+            {
+              "epoch": 8.0,
+              "val_bpb": 1.4716,
+              "train_bpb_sample": 1.4757,
+              "blimp_acc": 0.61
+            }
+          ],
+          "best_val_bpb": 1.4716,
+          "best_epoch": 8.0,
+          "overfit_watch_triggered": false,
+          "overfit_past_best": false,
+          "blimp_acc": 0.61,
+          "blimp_cats": {
+            "sv_agree": 0.5,
+            "det_num": 0.55,
+            "past_tense": 0.9,
+            "anaphor": 0.5,
+            "neg_aux": 0.6
+          },
+          "tok_rep4_pen_1_0": 0.0,
+          "tok_rep4_pen_1_5_ws_exempt": 0.0,
+          "word_rep4_pen_1_0": 0.0,
+          "word_rep4_pen_1_5_ws_exempt": 0.0,
+          "conformal_auroc": 0.9949,
+          "perplexity_auroc": 1.0,
+          "tokens_processed": 189632832,
+          "tokens_per_sec": 1584135.7,
+          "train_wall_s": 119.71,
+          "train_joules": 29512.856,
+          "sample_text": "voice. The bird saw the park to go on their grass and loud now!\"\n\"Look at his friends for dad heard himself in her eyes enjam very fastar it.\"\nTimmy th"
+        }
+      ]
+    },
+    "gpt_bpe512": {
+      "vocab_size": 512,
+      "core_kind": "gpt",
+      "param_count": 56820,
+      "best_val_bpb_mean": 1.4613,
+      "blimp_acc_mean": 0.6167,
+      "conformal_auroc_mean": 0.9407,
+      "perplexity_auroc_mean": 1.0,
+      "tokens_per_sec_mean": 3564590.6,
+      "tok_rep4_pen_1_5_ws_exempt_mean": 0.0,
+      "word_rep4_pen_1_5_ws_exempt_mean": 0.0,
+      "overfit_any": false,
+      "overfit_past_best_any": false,
+      "sample_seed0": "voice. He lived in the wide met has and told them fasten it bowled hard?\" Billy asked his mom said \"Plead ate Tom! Cary pullalt on her came of friends,",
+      "runs": [
+        {
+          "seed": 42,
+          "param_count": 56820,
+          "history": [
+            {
+              "epoch": 0.5,
+              "val_bpb": 1.8666,
+              "train_bpb_sample": 1.8796,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 1.0,
+              "val_bpb": 1.9353,
+              "train_bpb_sample": 1.9491,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 1.5,
+              "val_bpb": 1.4857,
+              "train_bpb_sample": 1.4946,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 2.0,
+              "val_bpb": 1.4762,
+              "train_bpb_sample": 1.4845,
+              "blimp_acc": 0.63
+            },
+            {
+              "epoch": 2.5,
+              "val_bpb": 1.4827,
+              "train_bpb_sample": 1.4922,
+              "blimp_acc": 0.6
+            },
+            {
+              "epoch": 3.0,
+              "val_bpb": 1.4771,
+              "train_bpb_sample": 1.4857,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 3.5,
+              "val_bpb": 1.4733,
+              "train_bpb_sample": 1.4826,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 4.0,
+              "val_bpb": 1.4714,
+              "train_bpb_sample": 1.4799,
+              "blimp_acc": 0.63
+            },
+            {
+              "epoch": 4.5,
+              "val_bpb": 1.4693,
+              "train_bpb_sample": 1.4783,
+              "blimp_acc": 0.63
+            },
+            {
+              "epoch": 5.0,
+              "val_bpb": 1.4677,
+              "train_bpb_sample": 1.4769,
+              "blimp_acc": 0.63
+            },
+            {
+              "epoch": 5.5,
+              "val_bpb": 1.4661,
+              "train_bpb_sample": 1.4741,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 6.0,
+              "val_bpb": 1.4644,
+              "train_bpb_sample": 1.4723,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 6.5,
+              "val_bpb": 1.463,
+              "train_bpb_sample": 1.4719,
+              "blimp_acc": 0.62
+            },
+            {
+              "epoch": 7.0,
+              "val_bpb": 1.4616,
+              "train_bpb_sample": 1.4706,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 7.5,
+              "val_bpb": 1.4598,
+              "train_bpb_sample": 1.4694,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 8.0,
+              "val_bpb": 1.4596,
+              "train_bpb_sample": 1.4686,
+              "blimp_acc": 0.62
+            }
+          ],
+          "best_val_bpb": 1.4596,
+          "best_epoch": 8.0,
+          "overfit_watch_triggered": false,
+          "overfit_past_best": false,
+          "blimp_acc": 0.62,
+          "blimp_cats": {
+            "sv_agree": 0.45,
+            "det_num": 0.6,
+            "past_tense": 0.9,
+            "anaphor": 0.55,
+            "neg_aux": 0.6
+          },
+          "tok_rep4_pen_1_0": 0.0164,
+          "tok_rep4_pen_1_5_ws_exempt": 0.0,
+          "word_rep4_pen_1_0": 0.0,
+          "word_rep4_pen_1_5_ws_exempt": 0.0,
+          "conformal_auroc": 0.9399,
+          "perplexity_auroc": 1.0,
+          "tokens_processed": 189632832,
+          "tokens_per_sec": 3551863.6,
+          "train_wall_s": 53.39,
+          "train_joules": 13246.147,
+          "sample_text": "voice. He lived in the wide met has and told them fasten it bowled hard?\" Billy asked his mom said \"Plead ate Tom! Cary pullalt on her came of friends,"
+        },
+        {
+          "seed": 43,
+          "param_count": 56820,
+          "history": [
+            {
+              "epoch": 0.5,
+              "val_bpb": 1.9492,
+              "train_bpb_sample": 1.9667,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 1.0,
+              "val_bpb": 2.0017,
+              "train_bpb_sample": 2.0226,
+              "blimp_acc": 0.62
+            },
+            {
+              "epoch": 1.5,
+              "val_bpb": 1.4909,
+              "train_bpb_sample": 1.4999,
+              "blimp_acc": 0.62
+            },
+            {
+              "epoch": 2.0,
+              "val_bpb": 1.4823,
+              "train_bpb_sample": 1.4909,
+              "blimp_acc": 0.62
+            },
+            {
+              "epoch": 2.5,
+              "val_bpb": 1.4894,
+              "train_bpb_sample": 1.4978,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 3.0,
+              "val_bpb": 1.4827,
+              "train_bpb_sample": 1.4915,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 3.5,
+              "val_bpb": 1.4786,
+              "train_bpb_sample": 1.488,
+              "blimp_acc": 0.62
+            },
+            {
+              "epoch": 4.0,
+              "val_bpb": 1.4765,
+              "train_bpb_sample": 1.4852,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 4.5,
+              "val_bpb": 1.4747,
+              "train_bpb_sample": 1.4834,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 5.0,
+              "val_bpb": 1.4727,
+              "train_bpb_sample": 1.4812,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 5.5,
+              "val_bpb": 1.4715,
+              "train_bpb_sample": 1.4797,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 6.0,
+              "val_bpb": 1.4697,
+              "train_bpb_sample": 1.4789,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 6.5,
+              "val_bpb": 1.4684,
+              "train_bpb_sample": 1.4772,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 7.0,
+              "val_bpb": 1.4676,
+              "train_bpb_sample": 1.4758,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 7.5,
+              "val_bpb": 1.4668,
+              "train_bpb_sample": 1.4748,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 8.0,
+              "val_bpb": 1.4655,
+              "train_bpb_sample": 1.4739,
+              "blimp_acc": 0.61
+            }
+          ],
+          "best_val_bpb": 1.4655,
+          "best_epoch": 8.0,
+          "overfit_watch_triggered": false,
+          "overfit_past_best": false,
+          "blimp_acc": 0.61,
+          "blimp_cats": {
+            "sv_agree": 0.4,
+            "det_num": 0.55,
+            "past_tense": 0.9,
+            "anaphor": 0.55,
+            "neg_aux": 0.65
+          },
+          "tok_rep4_pen_1_0": 0.0,
+          "tok_rep4_pen_1_5_ws_exempt": 0.0,
+          "word_rep4_pen_1_0": 0.0,
+          "word_rep4_pen_1_5_ws_exempt": 0.0,
+          "conformal_auroc": 0.9497,
+          "perplexity_auroc": 1.0,
+          "tokens_processed": 189632832,
+          "tokens_per_sec": 3587881.2,
+          "train_wall_s": 52.85,
+          "train_joules": 13154.004,
+          "sample_text": "if she loved to play in the park. One day, Tom came and had an old other things what village!\" At much lesm downed that his friendly they were very happy surprised with"
+        },
+        {
+          "seed": 44,
+          "param_count": 56820,
+          "history": [
+            {
+              "epoch": 0.5,
+              "val_bpb": 1.9282,
+              "train_bpb_sample": 1.9395,
+              "blimp_acc": 0.6
+            },
+            {
+              "epoch": 1.0,
+              "val_bpb": 2.0406,
+              "train_bpb_sample": 2.0571,
+              "blimp_acc": 0.59
+            },
+            {
+              "epoch": 1.5,
+              "val_bpb": 1.4863,
+              "train_bpb_sample": 1.4938,
+              "blimp_acc": 0.58
+            },
+            {
+              "epoch": 2.0,
+              "val_bpb": 1.4775,
+              "train_bpb_sample": 1.4831,
+              "blimp_acc": 0.59
+            },
+            {
+              "epoch": 2.5,
+              "val_bpb": 1.4838,
+              "train_bpb_sample": 1.4917,
+              "blimp_acc": 0.58
+            },
+            {
+              "epoch": 3.0,
+              "val_bpb": 1.4765,
+              "train_bpb_sample": 1.4851,
+              "blimp_acc": 0.58
+            },
+            {
+              "epoch": 3.5,
+              "val_bpb": 1.4736,
+              "train_bpb_sample": 1.4818,
+              "blimp_acc": 0.59
+            },
+            {
+              "epoch": 4.0,
+              "val_bpb": 1.4705,
+              "train_bpb_sample": 1.4787,
+              "blimp_acc": 0.59
+            },
+            {
+              "epoch": 4.5,
+              "val_bpb": 1.4692,
+              "train_bpb_sample": 1.4765,
+              "blimp_acc": 0.59
+            },
+            {
+              "epoch": 5.0,
+              "val_bpb": 1.4669,
+              "train_bpb_sample": 1.4754,
+              "blimp_acc": 0.6
+            },
+            {
+              "epoch": 5.5,
+              "val_bpb": 1.4653,
+              "train_bpb_sample": 1.4735,
+              "blimp_acc": 0.6
+            },
+            {
+              "epoch": 6.0,
+              "val_bpb": 1.4636,
+              "train_bpb_sample": 1.4717,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 6.5,
+              "val_bpb": 1.462,
+              "train_bpb_sample": 1.4706,
+              "blimp_acc": 0.6
+            },
+            {
+              "epoch": 7.0,
+              "val_bpb": 1.4607,
+              "train_bpb_sample": 1.4691,
+              "blimp_acc": 0.62
+            },
+            {
+              "epoch": 7.5,
+              "val_bpb": 1.4601,
+              "train_bpb_sample": 1.4678,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 8.0,
+              "val_bpb": 1.4587,
+              "train_bpb_sample": 1.4671,
+              "blimp_acc": 0.62
+            }
+          ],
+          "best_val_bpb": 1.4587,
+          "best_epoch": 8.0,
+          "overfit_watch_triggered": false,
+          "overfit_past_best": false,
+          "blimp_acc": 0.62,
+          "blimp_cats": {
+            "sv_agree": 0.5,
+            "det_num": 0.55,
+            "past_tense": 0.9,
+            "anaphor": 0.5,
+            "neg_aux": 0.65
+          },
+          "tok_rep4_pen_1_0": 0.0,
+          "tok_rep4_pen_1_5_ws_exempt": 0.0,
+          "word_rep4_pen_1_0": 0.0,
+          "word_rep4_pen_1_5_ws_exempt": 0.0,
+          "conformal_auroc": 0.9326,
+          "perplexity_auroc": 1.0,
+          "tokens_processed": 189632832,
+          "tokens_per_sec": 3554027.1,
+          "train_wall_s": 53.36,
+          "train_joules": 13234.246,
+          "sample_text": "key. Fine and then't get it towel?\"\nLily crab forgottal if they playing in his heads at Lily's mom said that she would tired arrived nearh, but I'll"
+        }
+      ]
+    }
+  }
+}

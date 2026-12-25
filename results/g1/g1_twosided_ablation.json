@@ -1,0 +1,92 @@
+{
+  "timestamp_utc": "2026-12-25T20:19:09.289191+00:00",
+  "seeds": [
+    42,
+    43,
+    44
+  ],
+  "test_a_1to1_recall": {
+    "gdn2_onesided_gated": {
+      "recall_cos_mean": 1.0,
+      "mse_mean": 0.00071,
+      "max_op_norm": 1.6645
+    },
+    "gdn2_onesided_strict": {
+      "recall_cos_mean": 1.0,
+      "mse_mean": 0.0,
+      "max_op_norm": 2.0543
+    },
+    "twosided_exact_unit": {
+      "recall_cos_mean": 0.1489,
+      "mse_mean": 0.015271,
+      "max_op_norm": 1.0
+    },
+    "twosided_gated": {
+      "recall_cos_mean": 0.8729,
+      "mse_mean": 0.005815,
+      "max_op_norm": 1.0
+    }
+  },
+  "test_b_many_to_one": {
+    "gdn2_onesided_strict": {
+      "recall_cos_mean": 1.0,
+      "first_keys_cos_mean": 1.0,
+      "cls_acc_mean": 1.0,
+      "max_op_norm": 2.8284
+    },
+    "twosided_exact_unit": {
+      "recall_cos_mean": 0.1184,
+      "first_keys_cos_mean": 0.0914,
+      "cls_acc_mean": 0.375,
+      "max_op_norm": 1.0
+    },
+    "twosided_half_bv": {
+      "recall_cos_mean": 1.0,
+      "first_keys_cos_mean": 1.0,
+      "cls_acc_mean": 1.0,
+      "max_op_norm": 1.1547
+    },
+    "gdn2_onesided_decay": {
+      "recall_cos_mean": 1.0,
+      "first_keys_cos_mean": 1.0,
+      "cls_acc_mean": 1.0,
+      "max_op_norm": 2.4781
+    }
+  },
+  "test_c_s5": {
+    "L8": {
+      "onesided_beta2": {
+        "acc_mean": 0.2054,
+        "acc_std": 0.0032,
+        "max_op_norm": 6.9785
+      },
+      "twosided_gated": {
+        "acc_mean": 0.2116,
+        "acc_std": 0.0101,
+        "max_op_norm": 2.3674
+      },
+      "twosided_strict_unit": {
+        "acc_mean": 0.208,
+        "acc_std": 0.0016,
+        "max_op_norm": 1.0
+      }
+    },
+    "L16": {
+      "onesided_beta2": {
+        "acc_mean": 0.2025,
+        "acc_std": 0.0033,
+        "max_op_norm": 5.5762
+      },
+      "twosided_gated": {
+        "acc_mean": 0.1872,
+        "acc_std": 0.0121,
+        "max_op_norm": 1.9195
+      },
+      "twosided_strict_unit": {
+        "acc_mean": 0.1829,
+        "acc_std": 0.0012,
+        "max_op_norm": 1.0
+      }
+    }
+  }
+}

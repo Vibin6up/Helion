@@ -30,6 +30,7 @@ from helion.english_lm import (
     HelionSolisLM,
     TinyBPETokenizer,
     blimp_minimal_pairs,
+    build_english_lm,
     build_slow_english_corpus,
     load_real_corpus,
     word_rep4,
@@ -138,13 +139,18 @@ def main() -> None:
     parser.add_argument("--max-train-words", type=int, default=None)
     parser.add_argument("--max-val-words", type=int, default=None)
     parser.add_argument("--vocab-size", type=int, default=512)
+    parser.add_argument("--tokenizer-file", default=None, help="Load existing BPE tokenizer JSON for exact ID parity")
     parser.add_argument("--include-byte256", action="store_true")
-    parser.add_argument("--models", default="s2,rg_lru", help="Comma-separated core kinds: s2,h3,rg_lru")
+    parser.add_argument("--models", default="s2,rg_lru", help="Comma-separated core kinds: s2,h3,rg_lru,gpt")
     parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument("--seeds", default="42,43,44")
     parser.add_argument("--lr", type=float, default=3e-3)
+    parser.add_argument("--lr-schedule", choices=("constant", "cosine"), default="constant")
     parser.add_argument("--enable-rho1", action="store_true", help="Opt-in Rho-1 excess-loss filtering")
     parser.add_argument("--ref-ckpt", default=None, help="Required real reference checkpoint for Rho-1")
+    parser.add_argument("--ref-kind", default="rg_lru", choices=("s2", "h3", "rg_lru", "gpt"), help="Reference model kind for Rho-1")
+    parser.add_argument("--rho1-keep-frac", type=float, default=0.6, help="Top-k fraction of excess-loss tokens kept per batch")
+    parser.add_argument("--ckpt-prefix", default="", help="Optional filename prefix for saved checkpoints")
     parser.add_argument("--save-dir", default="checkpoints/g2", help=".gitignore'd dir for 0o600 checkpoints")
     parser.add_argument("--out", default="results/g2/g2_real_english.json")
     parser.add_argument("--dag-node", default="n018_g2_real_english")
@@ -181,7 +187,11 @@ def main() -> None:
         f"val={c_meta['val_words']:,} words ({c_meta['val_bytes']/(1024*1024):.2f} MiB)"
     )
 
-    tok_bpe = TinyBPETokenizer(tr_text, vocab_size=args.vocab_size)
+    if args.tokenizer_file is not None:
+        tok_bpe = TinyBPETokenizer.load(args.tokenizer_file)
+        print(f"Loaded tokenizer from {args.tokenizer_file} (vocab={tok_bpe.vocab_size})")
+    else:
+        tok_bpe = TinyBPETokenizer(tr_text, vocab_size=args.vocab_size)
     bpe_ws = tok_bpe.whitespace_token_ids()
     tr_bpe = tok_bpe.encode(tr_text)
     val_bpe = tok_bpe.encode(val_text)
@@ -207,12 +217,22 @@ def main() -> None:
             for seed in seeds:
                 torch.manual_seed(seed)
                 np.random.seed(seed)
-                model = HelionSolisLM(vocab_size=tok.vocab_size, d_model=64, core_kind=core_kind, k_inner=2).cuda()
+                model = build_english_lm(vocab_size=tok.vocab_size, core_kind=core_kind, d_model=64, k_inner=2).cuda()
+                param_count = int(sum(p.numel() for p in model.parameters()))
                 opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
+
+                # Precompute total optimizer steps for cosine schedule
+                total_steps = 0
+                for ep in range(args.epochs):
+                    sl = 64 if ep == 0 else (128 if ep == 1 else 256)
+                    bz = 32 if ep == 0 else (64 if ep == 1 else 128)
+                    n_seq_ep = (len(tr_ids) - 1) // sl
+                    total_steps += (n_seq_ep + bz - 1) // bz
+                global_step = 0
 
                 ref_m = None
                 if args.enable_rho1 and args.ref_ckpt:
-                    ref_m = HelionSolisLM(vocab_size=tok.vocab_size, d_model=64, core_kind="rg_lru", k_inner=2).cuda()
+                    ref_m = build_english_lm(vocab_size=tok.vocab_size, core_kind=args.ref_kind, d_model=64, k_inner=2).cuda()
                     ref_m.load_state_dict(torch.load(args.ref_ckpt, map_location="cuda", weights_only=True))
                     ref_m.eval()
 
@@ -235,6 +255,11 @@ def main() -> None:
                         model.train()
 
                         for i in range(0, n_seq, bsz):
+                            if args.lr_schedule == "cosine" and total_steps > 1:
+                                prog = min(1.0, global_step / float(total_steps - 1))
+                                cur_lr = args.lr * (0.1 + 0.45 * (1.0 + math.cos(math.pi * prog)))
+                                for pg in opt.param_groups:
+                                    pg["lr"] = cur_lr
                             batch = tr_t[perm[i : i + bsz]].to("cuda", non_blocking=True)
                             opt.zero_grad(set_to_none=True)
                             logits = model(batch[:, :-1])
@@ -243,13 +268,16 @@ def main() -> None:
                                 with torch.no_grad():
                                     r_lg = ref_m(batch[:, :-1])
                                     r_loss = F.cross_entropy(r_lg.reshape(-1, tok.vocab_size), batch[:, 1:].reshape(-1), reduction="none")
-                                mask = (tok_loss > r_loss).float()
-                                loss = (tok_loss * mask).sum() / mask.sum().clamp(min=1.0)
+                                excess = tok_loss - r_loss
+                                k_keep = max(1, int(round(excess.numel() * args.rho1_keep_frac)))
+                                top_idx = torch.topk(excess, k=k_keep, largest=True).indices
+                                loss = tok_loss[top_idx].mean()
                             else:
                                 loss = tok_loss.mean()
                             loss.backward()
                             torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)
                             opt.step()
+                            global_step += 1
                             toks_processed += int(batch[:, 1:].numel())
                             step_idx += 1
 
@@ -277,6 +305,7 @@ def main() -> None:
 
                 assert best_state is not None
                 overfit_watch_triggered = bool(bpb_at_2 is not None and history[-1]["val_bpb"] > bpb_at_2 + 0.01)
+                overfit_past_best = bool(history[-1]["val_bpb"] > best_bpb + 0.01)
                 model.load_state_dict(best_state)
                 blimp_acc, blimp_cats = _eval_blimp(model, tok)
                 prompt = tok.encode("Once upon a time, there was a little ")
@@ -287,10 +316,10 @@ def main() -> None:
                 conf = _eval_conformal_ood(model, tok, val_text, seed=seed)
 
                 # Save best checkpoint atomically with 0o600 into .gitignore'd checkpoints/
-                ckpt_file = save_dir / f"{name}_seed{seed}.pt"
+                ckpt_file = save_dir / f"{args.ckpt_prefix}{name}_seed{seed}.pt"
                 torch.save(best_state, ckpt_file)
                 os.chmod(ckpt_file, 0o600)
-                if isinstance(tok, TinyBPETokenizer) and seed == seeds[0]:
+                if isinstance(tok, TinyBPETokenizer) and seed == seeds[0] and args.tokenizer_file is None:
                     tok.save(save_dir / f"tokenizer_bpe{tok.vocab_size}.json")
 
                 tps = toks_processed / max(meas.wall_seconds, 1e-6)
@@ -299,10 +328,12 @@ def main() -> None:
 
                 runs.append({
                     "seed": seed,
+                    "param_count": param_count,
                     "history": history,
                     "best_val_bpb": round(best_bpb, 4),
                     "best_epoch": best_ep,
                     "overfit_watch_triggered": overfit_watch_triggered,
+                    "overfit_past_best": overfit_past_best,
                     "blimp_acc": round(blimp_acc, 4),
                     "blimp_cats": blimp_cats,
                     "tok_rep4_pen_1_0": round(t_rep_no, 4),
@@ -326,6 +357,7 @@ def main() -> None:
             summary[name] = {
                 "vocab_size": tok.vocab_size,
                 "core_kind": core_kind,
+                "param_count": runs[0]["param_count"],
                 "best_val_bpb_mean": round(float(np.mean([r["best_val_bpb"] for r in runs])), 4),
                 "blimp_acc_mean": round(float(np.mean([r["blimp_acc"] for r in runs])), 4),
                 "conformal_auroc_mean": round(float(np.mean([r["conformal_auroc"] for r in runs])), 4),
@@ -334,6 +366,7 @@ def main() -> None:
                 "tok_rep4_pen_1_5_ws_exempt_mean": round(float(np.mean([r["tok_rep4_pen_1_5_ws_exempt"] for r in runs])), 4),
                 "word_rep4_pen_1_5_ws_exempt_mean": round(float(np.mean([r["word_rep4_pen_1_5_ws_exempt"] for r in runs])), 4),
                 "overfit_any": any(r["overfit_watch_triggered"] for r in runs),
+                "overfit_past_best_any": any(r["overfit_past_best"] for r in runs),
                 "sample_seed0": runs[0]["sample_text"],
                 "runs": runs,
             }
@@ -362,7 +395,12 @@ def main() -> None:
             "corpus": c_meta,
             "seeds": seeds,
             "epochs": args.epochs,
+            "lr": args.lr,
+            "lr_schedule": args.lr_schedule,
             "rho1_enabled": bool(args.enable_rho1),
+            "rho1_ref_kind": args.ref_kind if args.enable_rho1 else None,
+            "rho1_ref_ckpt": Path(args.ref_ckpt).name if (args.enable_rho1 and args.ref_ckpt) else None,
+            "rho1_keep_frac": float(args.rho1_keep_frac) if args.enable_rho1 else None,
             "whitespace_exempt_rep_penalty": True,
             "eta_projection": eta_info,
             "results": summary,

@@ -79,6 +79,60 @@ class HelionDiscordLab:
         self.queue_path = Path(queue_path) if queue_path is not None else None
         self.consolidation_queue: list[dict[str, Any]] = []
         self._last_snapshot_path: Path | None = None
+        self.lm_model: Any | None = None
+        self.lm_tok: Any | None = None
+        self.lm_ws_exempt: set[int] = set()
+
+    def attach_lm(self, model: Any, tokenizer: Any) -> None:
+        """Attach a trained read-only LM + tokenizer for interactive #helion-lab queries."""
+        self.lm_model = model
+        self.lm_model.eval()
+        self.lm_tok = tokenizer
+        self.lm_ws_exempt = tokenizer.whitespace_token_ids() if hasattr(tokenizer, "whitespace_token_ids") else set()
+
+    @torch.no_grad()
+    def extract_lm_features(self, text: str) -> tuple[np.ndarray, float]:
+        """Return (mean_hidden_feat[64], mean_predictive_entropy) from attached LM."""
+        assert self.lm_model is not None and self.lm_tok is not None, "Call attach_lm() first."
+        ids = self.lm_tok.encode(text)[:64]
+        if len(ids) < 2:
+            ids = ids + [0]
+        t = torch.tensor([ids], dtype=torch.long, device=self.device)
+        h = self.lm_model.forward_hidden(t)
+        logits = F.linear(h, self.lm_model.emb.weight, self.lm_model.out_bias)
+        probs = F.softmax(logits, dim=-1).clamp(min=1e-9)
+        ent = float(-(probs * torch.log(probs)).sum(dim=-1).mean().item())
+        feat = h.mean(dim=1)[0].detach().cpu().numpy().astype(np.float64)
+        return feat, ent
+
+    @torch.no_grad()
+    def handle_lm_query(
+        self,
+        text: str,
+        max_new_tokens: int = 48,
+        temperature: float = 0.7,
+        rep_penalty: float = 1.5,
+    ) -> LabEventResult:
+        """Read-only interactive query using attached LM + Conformal abstention + bank routing."""
+        assert self.lm_model is not None and self.lm_tok is not None, "Call attach_lm() first."
+        feat, ent = self.extract_lm_features(text)
+        if self.abstention.mu is not None and self.abstention.should_abstain(feat, ent):
+            return LabEventResult("abstain_ood", "conformal_ood", "I don't know yet.")
+        k_t = torch.from_numpy(feat.astype(np.float32)).to(device=self.device)
+        k_t = F.normalize(k_t, dim=0)
+        ch, _ = self.bank.route(k_t, update_context=False)
+        prompt_ids = self.lm_tok.encode(text)
+        if not prompt_ids:
+            prompt_ids = [0]
+        gen_ids, _ = self.lm_model.generate(
+            prompt_ids,
+            max_new_tokens=max_new_tokens,
+            temperature=temperature,
+            rep_penalty=rep_penalty,
+            exempt_token_ids=self.lm_ws_exempt,
+        )
+        reply = self.lm_tok.decode(gen_ids)
+        return LabEventResult("answered", "ok", reply, channel_id=ch)
 
     def fit_abstention(self, id_embeddings: np.ndarray, id_entropies: np.ndarray) -> None:
         self.abstention.fit(id_embeddings, id_entropies)
