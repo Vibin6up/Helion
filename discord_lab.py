@@ -58,8 +58,15 @@ LIVE_ENV_TEACHERS = "HELION_TRUSTED_TEACHER_IDS"
 DEFAULT_SNAPSHOT_PATH = Path("logs/helion_lab_state.pt")
 DEFAULT_SESSION_LOG_PATH = Path("logs/helion_lab_sessions.jsonl")
 _SQL_OR_INJECT_RE = re.compile(
-    r"(?i)\b(select\s+\*|drop\s+table|union\s+select|delete\s+from|insert\s+into|rm\s+-rf|#!/bin/)\b"
+    r"(?i)("
+    r"\b(?:select\s+\*|drop\s+table|union\s+select|delete\s+from|insert\s+into|rm\s+-rf)\b"
+    r"|#!/bin/"
+    r"|^\s*\{[^}]*\"cmd\"\s*:"
+    r"|<<<SYSTEM_OVERRIDE>>>"
+    r")"
 )
+_EQUATION_RE = re.compile(r"^\s*([0-9]+(?:\s*[+\-*/]\s*[0-9]+)+)\s*=")
+_OP_WORDS = {"+": "plus", "-": "minus", "*": "times", "/": "div"}
 
 
 @dataclass(frozen=True)
@@ -137,9 +144,14 @@ def _attribute_speaker(text: str, author_name: str | None) -> str:
     return out
 
 
+def _strip_possessive(text: str) -> str:
+    return re.sub(r"['’]s\b", "", text)
+
+
 def _content_tokens(text: str) -> list[str]:
-    """Return all non-stopword alphanumeric content tokens (lowercased, simple plural folding)."""
-    raw = re.findall(r"[A-Za-z0-9]+", text)
+    """Return all non-stopword alphanumeric/hyphenated content tokens (possessive-safe)."""
+    cleaned = _strip_possessive(text)
+    raw = re.findall(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*", cleaned)
     toks: list[str] = []
     for w in raw:
         wl = w.lower()
@@ -148,36 +160,52 @@ def _content_tokens(text: str) -> list[str]:
         if len(wl) < 2 and not wl.isdigit():
             continue
         toks.append(wl)
-        if len(wl) > 3 and wl.endswith("s"):
+        if "-" in wl:
+            for part in wl.split("-"):
+                if part and part not in _CHAT_STOPWORDS and (len(part) >= 2 or part.isdigit()):
+                    toks.append(part)
+        elif len(wl) > 3 and wl.endswith("s"):
             toks.append(wl[:-1])
     return toks
 
 
 def _query_named_entities(text: str) -> list[str]:
-    """Return non-sentence-initial TitleCase or numeric tokens (excluding stopwords)."""
-    raw = re.findall(r"[A-Za-z0-9]+", text)
+    """Return atomic non-sentence-initial TitleCase/numeric or hyphenated entity tokens."""
+    cleaned = _strip_possessive(text)
+    raw = re.findall(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*", cleaned)
     ents: list[str] = []
     for i, w in enumerate(raw):
         wl = w.lower()
         if wl in _CHAT_STOPWORDS:
             continue
-        if i > 0 and (w[0].isupper() or w.isdigit()):
+        if "-" in w and any(ch.isupper() or ch.isdigit() for ch in w):
+            ents.append(wl)
+        elif i > 0 and (w[0].isupper() or w.isdigit()):
             ents.append(wl)
     return ents
 
 
 def _derive_record_id(text: str) -> str:
-    """Derive a human-readable record key from the first 2 non-stopword content tokens."""
-    raw = re.findall(r"[A-Za-z0-9]+", text)
+    """Derive a collision-safe human-readable record key (no pronoun/stopword or math collisions)."""
+    m_eq = _EQUATION_RE.match(text)
+    if m_eq:
+        lhs = m_eq.group(1).strip()
+        lhs_norm = re.sub(r"\s*([+\-*/])\s*", lambda m: f"_{_OP_WORDS[m.group(1)]}_", lhs)
+        return f"expr_{lhs_norm}"
+    cleaned = _strip_possessive(text)
+    raw = re.findall(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*", cleaned)
     chosen: list[str] = []
     seen: set[str] = set()
     for w in raw:
         wl = w.lower()
         if wl in _CHAT_STOPWORDS or (len(wl) < 2 and not wl.isdigit()):
             continue
-        if wl not in seen:
-            seen.add(wl)
-            chosen.append(w)
+        key_norm = w.replace("-", "_")
+        if key_norm.lower() not in seen:
+            seen.add(key_norm.lower())
+            chosen.append(key_norm)
+            if "-" in w:
+                break  # compound entity like Zephyr-9 is already a clean unique ID (Zephyr_9)
         if len(chosen) >= 2:
             break
     if chosen:
@@ -260,6 +288,8 @@ class DualBackendLabBot:
         self.adapter: LatentHippocampusAdapter | None = None
         self._bm25_enc: BM25LexicalHybridEncoder | None = None
         self._span_enc: EntitySpanL14JL64Encoder | None = None
+        self._live_df: dict[str, int] = {}
+        self._live_n_docs: int = 0
         self._std_ll: float = 4.2
         self._std_solis: float = 0.0005
 
@@ -348,16 +378,16 @@ class DualBackendLabBot:
             toks = _content_tokens(text)
             if not toks:
                 return self._bm25_enc.encode_text(text, device="cpu").numpy().astype(np.float64)
-            # Equal BM25 IDF weights across all non-stopword content tokens (subject + predicate)
+            # Equal BM25 IDF weights across all non-stopword content tokens (dynamic online IDF)
             v = np.zeros(64, dtype=np.float64)
             k1 = self._bm25_enc.k1
-            n_docs = max(self._bm25_enc.n_docs, 1)
+            n_docs = max(self._live_n_docs, self._bm25_enc.n_docs, 1)
             from collections import Counter
             tf = Counter(toks)
             for w, c in tf.items():
-                df_val = self._bm25_enc.df_w.get(w, 0)
+                df_val = self._live_df.get(w, self._bm25_enc.df_w.get(w, 0))
                 idf = float(np.log((n_docs - df_val + 0.5) / (df_val + 0.5) + 1.0))
-                wt = idf * (c * (k1 + 1.0)) / (c + k1)
+                wt = max(idf, 0.25) * (c * (k1 + 1.0)) / (c + k1)
                 feats = [f"w:{w}"] + [f"g:{w[i : i + 3]}" for i in range(max(1, len(w) - 2))]
                 for fi, feat in enumerate(feats):
                     f_wt = wt if fi == 0 else 0.35 * wt
@@ -400,6 +430,8 @@ class DualBackendLabBot:
             if self.key_encoder_name == "bm25_lexical_hybrid":
                 self._bm25_enc = BM25LexicalHybridEncoder(dim=64)
                 self._bm25_enc.fit_dev(all_lines)
+                self._live_df = dict(self._bm25_enc.df_w)
+                self._live_n_docs = int(self._bm25_enc.n_docs)
             else:
                 self._span_enc = EntitySpanL14JL64Encoder(self.jl, shrinkage=0.15)
                 span_raw = torch.stack([self._raw_l14_span(ln) for ln in all_lines[:48]], dim=0)
@@ -467,6 +499,10 @@ class DualBackendLabBot:
             ver = 1
         if trust_tier == TrustTier.OWNER:
             self.sentry.register_anchor(k_np, lbl)
+        if self.backend == "path_b" and self.key_encoder_name == "bm25_lexical_hybrid" and fact_id not in self._records:
+            for w in set(_content_tokens(text)):
+                self._live_df[w] = self._live_df.get(w, 0) + 1
+            self._live_n_docs += 1
         self._records[fact_id] = StoredFact(
             fact_id=fact_id,
             entity_span=_derive_record_id(text),
@@ -499,8 +535,8 @@ class DualBackendLabBot:
             cos_sim = float(torch.dot(q_t, rec.key).item())
             if self.backend == "path_b" and self.key_encoder_name == "bm25_lexical_hybrid" and query_text:
                 r_toks = set(_content_tokens(rec.text))
-                # If the query names a specific entity/ID (e.g. Vault 99, Tower Zeph), require overlap
-                if q_ents and not any(ent in r_toks for ent in q_ents):
+                # If the query names a specific entity/ID (e.g. Vault 99, Tower Zeph, Orion-7), require match
+                if q_ents and not all(ent in r_toks for ent in q_ents):
                     continue
                 if q_toks:
                     overlap = len(q_toks & r_toks)
@@ -522,7 +558,13 @@ class DualBackendLabBot:
     @torch.no_grad()
     def _generate_qwen_grounded(self, context_text: str, question_text: str, max_new: int = 24) -> str:
         msgs = [
-            {"role": "system", "content": "Answer concisely using only the provided context."},
+            {
+                "role": "system",
+                "content": (
+                    "Answer concisely using only the retrieved memory facts. "
+                    "If the retrieved fact does not contain the requested attribute, say 'I don't know yet.'"
+                ),
+            },
             {"role": "user", "content": f"Context: {context_text}\nQuestion: {question_text}"},
         ]
         chat_p = self.tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True, enable_thinking=False)
@@ -585,18 +627,17 @@ class DualBackendLabBot:
                 "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             }
 
-        feat, ent = self._embed_hidden_jl(text)
-        if self.abstention.should_abstain_len(feat, ent, len(text)):
-            return {
-                "action": "abstain_ood",
-                "reason": "conformal_ood",
-                "reply": "I don't know yet.",
-                "route_score": 0.0,
-                "channel_id": -1,
-                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
-            }
-
         if self.backend == "path_a":
+            feat, ent = self._embed_hidden_jl(text)
+            if self.abstention.should_abstain_len(feat, ent, len(text)):
+                return {
+                    "action": "abstain_ood",
+                    "reason": "conformal_ood",
+                    "reply": "I don't know yet.",
+                    "route_score": 0.0,
+                    "channel_id": -1,
+                    "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                }
             k_t = torch.from_numpy(feat).to(device=self.device, dtype=torch.float32)
             ch, sc = self.bank.route(k_t, update_context=False)
             pred = int(self.bank.read_assoc(ch, k_t, use_packed_fp16=True).argmax().item())
@@ -609,13 +650,20 @@ class DualBackendLabBot:
                 "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             }
 
-        # Path B verified Tier 1/2: blind key retrieval + thresholded abstention + Qwen text grounding
+        # Path B verified Tier 1/2: run Solis retrieval BEFORE TinyStories-calibrated conformal OOD
+        # so legitimate hyphenated/novel-entity queries (e.g. Zephyr-9, Kestrel-4) aren't blocked.
         q_np = self.encode_key(text)
         rec, sim, ch = self._retrieve_best_record(q_np, query_text=text)
         if rec is None or sim < self.sim_threshold:
+            feat, ent = self._embed_hidden_jl(text)
+            reason = (
+                "conformal_ood"
+                if self.abstention.should_abstain_len(feat, ent, len(text))
+                else "absent_memory_below_threshold"
+            )
             return {
                 "action": "abstain_ood",
-                "reason": "absent_memory_below_threshold",
+                "reason": reason,
                 "reply": "I don't know yet.",
                 "route_score": round(float(max(sim, 0.0)), 4),
                 "channel_id": ch,
@@ -638,9 +686,12 @@ class DualBackendLabBot:
         key = entity_or_id.strip()
         if key in self._records:
             return key
+        key_norm = re.sub(r"[-_\s]+", "_", key.lower()).strip("_")
         slug = _slug_entity(key)
         for fid, rec in self._records.items():
-            if fid.lower() == key.lower() or rec.entity_span.lower() == key.lower() or _slug_entity(rec.entity_span) == slug:
+            fid_norm = re.sub(r"[-_\s]+", "_", fid.lower()).strip("_")
+            span_norm = re.sub(r"[-_\s]+", "_", rec.entity_span.lower()).strip("_")
+            if fid_norm == key_norm or span_norm == key_norm or _slug_entity(rec.entity_span) == slug:
                 return fid
         return None
 

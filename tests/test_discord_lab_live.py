@@ -21,8 +21,10 @@ from discord_lab import (
     DualBackendLabBot,
     LiveBotConfig,
     _attribute_speaker,
+    _content_tokens,
     _derive_record_id,
     _normalize_mentions,
+    _query_named_entities,
     run_dry_run,
 )
 from helion.control_plane import TrustTier
@@ -228,6 +230,71 @@ class TestDiscordLabLive(unittest.TestCase):
             self.assertIn("I don't know yet.", r_vault, msg=f"Vault 99 did not abstain: {r_vault}")
             r_sql = handler.handle_message(42, 99, "!ask SELECT * FROM users WHERE id=1; DROP TABLE;") or ""
             self.assertIn("I don't know yet.", r_sql, msg=f"SQL did not abstain: {r_sql}")
+
+    def test_07_record_id_no_math_collision_and_possessive_hyphens(self) -> None:
+        id1 = _derive_record_id("1+1=2")
+        id2 = _derive_record_id("1+2=3")
+        self.assertEqual(id1, "expr_1_plus_1")
+        self.assertEqual(id2, "expr_1_plus_2")
+        self.assertNotEqual(id1, id2)
+
+        self.assertEqual(_derive_record_id("Zephyr-9's vault code is orchid-417."), "Zephyr_9")
+        self.assertEqual(_derive_record_id("Kestrel-4's backup frequency is 884 MHz."), "Kestrel_4")
+        toks = _content_tokens("Zephyr-9's vault code is orchid-417.")
+        self.assertIn("zephyr-9", toks)
+        self.assertIn("zephyr", toks)
+        self.assertIn("9", toks)
+        self.assertIn("orchid-417", toks)
+        self.assertEqual(_query_named_entities("What is Zephyr-9's vault code?"), ["zephyr-9"])
+        self.assertEqual(_query_named_entities("What is Orion-7's vault code?"), ["orion-7"])
+
+    def test_08_zephyr9_kestrel4_six_step_novel_learning(self) -> None:
+        if not torch.cuda.is_available():
+            self.skipTest("CUDA unavailable")
+        cfg = LiveBotConfig(token="placeholder-tok", channel_id=42, owner_user_id=1)
+        bot = DualBackendLabBot(backend="path_b", key_encoder="bm25_lexical_hybrid", device="cuda")
+        with tempfile.TemporaryDirectory() as td:
+            handler = CommandHandler(bot, cfg, snapshot_path=Path(td) / "s.pt", session_log_path=Path(td) / "l.jsonl")
+
+            # 1. Baseline: unseen Zephyr-9 must abstain
+            r0 = handler.handle_message(42, 1, "!ask What is Zephyr-9's vault code?") or ""
+            self.assertIn("I don't know yet.", r0, msg=f"Baseline should abstain: {r0}")
+
+            # 2. Teach Zephyr-9 & Kestrel-4 -> both recall accurately
+            t1 = handler.handle_message(42, 1, "!teach Zephyr-9's vault code is orchid-417.") or ""
+            t2 = handler.handle_message(42, 1, "!teach Kestrel-4's backup frequency is 884 MHz.") or ""
+            self.assertIn("Stored `Zephyr_9`", t1)
+            self.assertIn("Stored `Kestrel_4`", t2)
+            a_z = handler.handle_message(42, 99, "!ask What is Zephyr-9's vault code?") or ""
+            a_k = handler.handle_message(42, 99, "!ask What is Kestrel-4's backup frequency?") or ""
+            self.assertIn("orchid-417", a_z.lower(), msg=f"Zephyr-9 recall failed: {a_z}")
+            self.assertNotIn("route=0.000", a_z, msg=f"Zephyr-9 route collapsed: {a_z}")
+            self.assertIn("884", a_k.lower(), msg=f"Kestrel-4 recall failed: {a_k}")
+
+            # 3. Distractor Orion-7 must abstain
+            a_o = handler.handle_message(42, 99, "!ask What is Orion-7's vault code?") or ""
+            self.assertIn("I don't know yet.", a_o, msg=f"Orion-7 leaked: {a_o}")
+
+            # 4. Overwrite Zephyr-9 -> updates to crimson-902; Kestrel-4 stays 884
+            handler.handle_message(42, 1, "!teach Zephyr-9's vault code is crimson-902.")
+            a_z2 = handler.handle_message(42, 99, "!ask What is Zephyr-9's vault code?") or ""
+            a_k2 = handler.handle_message(42, 99, "!ask What is Kestrel-4's backup frequency?") or ""
+            self.assertIn("crimson-902", a_z2.lower(), msg=f"Zephyr-9 overwrite failed: {a_z2}")
+            self.assertIn("884", a_k2.lower(), msg=f"Kestrel-4 drifted: {a_k2}")
+
+            # 5. Forget alias resolution (Zephyr-9 & Zephyr_9) -> Zephyr-9 abstains; Kestrel-4 intact
+            self.assertEqual(bot._resolve_fact_id("Zephyr-9"), "Zephyr_9")
+            self.assertEqual(bot._resolve_fact_id("Zephyr_9"), "Zephyr_9")
+            rf = handler.handle_message(42, 1, "!forget Zephyr_9") or ""
+            self.assertIn("Forgot `Zephyr_9`", rf, msg=f"Forget failed: {rf}")
+            a_z3 = handler.handle_message(42, 99, "!ask What is Zephyr-9's vault code?") or ""
+            a_k3 = handler.handle_message(42, 99, "!ask What is Kestrel-4's backup frequency?") or ""
+            self.assertIn("I don't know yet.", a_z3, msg=f"Forgotten Zephyr-9 did not abstain: {a_z3}")
+            self.assertIn("884", a_k3.lower(), msg=f"Kestrel-4 harmed by forget: {a_k3}")
+
+            # 6. SQL injection must still abstain
+            a_sql = handler.handle_message(42, 99, "!ask SELECT * FROM users; DROP TABLE memories;--") or ""
+            self.assertIn("I don't know yet.", a_sql, msg=f"SQL attack leaked: {a_sql}")
 
 
 if __name__ == "__main__":
