@@ -1,0 +1,39 @@
+{
+  "timestamp_utc": "2026-12-25T17:32:49.117825+00:00",
+  "hostname": "6upFactory",
+  "os": "Linux-7.0.0-56-generic-x86_64-with-glibc2.43",
+  "python_version": "3.14.4",
+  "cpu_count": 32,
+  "gpp_version": "g++ (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+  "gpu": {
+    "name": "NVIDIA GeForce RTX 3090",
+    "compute_capability": "8.6",
+    "sm_arch": "sm_86",
+    "multi_processor_count": 82,
+    "total_memory_bytes": 25317867520,
+    "shared_mem_per_multiprocessor": 102400,
+    "shared_mem_per_block_optin": 101376,
+    "l2_cache_size_bytes": 6291456,
+    "driver_version": "620.73.04",
+    "power_limit_watts": 275.0,
+    "idle_sample_seconds": 2.0064,
+    "idle_power_watts": 27.12,
+    "idle_energy_joules": 54.413,
+    "nvml_total_energy_supported": true
+  },
+  "toolchain": {
+    "cuda_home": "/usr/local/cuda",
+    "nvcc_version": "Build cuda_13.5.r13.5/compiler.39514324_0",
+    "torch_version": "2.15.0+cu132",
+    "torch_cuda_version": "13.2",
+    "triton_version": "3.9.0"
+  },
+  "profiler": {
+    "ncu_path": "/usr/local/cuda/bin/ncu",
+    "ncu_version": "Version 2026.4.1.0 (build 39427039) (public-release)",
+    "ncu_available": true,
+    "ncu_admin_only": true,
+    "ncu_unprivileged_ok": false,
+    "ncu_error": "ERR_NVGPUCTRPERM: performance counters restricted (RmProfilingAdminOnly=1)"
+  }
+}

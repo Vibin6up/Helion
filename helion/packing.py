@@ -1,0 +1,153 @@
+"""Exact 32 KiB and 64 KiB SMEM byte layouts for Helion F1 kernels."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Literal
+
+import torch
+
+Variant = Literal["s2", "h3", "real"]
+Tier = Literal["32k", "64k"]
+
+
+@dataclass(frozen=True)
+class TierSpec:
+    tier: Tier
+    smem_bytes: int
+    n_spinors: int
+    d_state: int
+    d_in: int
+    d_out: int
+    has_out_bias: bool
+    reserved_bytes: int
+    off_w_core: int
+    off_w_in: int
+    off_w_out: int
+    off_b_core: int
+    off_p1: int
+    off_p2: int
+    off_p3: int
+    off_out_bias: int
+
+
+def _make_tier_spec(tier: Tier) -> TierSpec:
+    if tier == "32k":
+        n_s, d_in, d_out, has_bias, reserved = 32, 64, 8, False, 0
+        target = 32768
+    elif tier == "64k":
+        n_s, d_in, d_out, has_bias, reserved = 48, 64, 16, True, 224
+        target = 65536
+    else:
+        raise ValueError(f"Unknown tier: {tier!r}")
+
+    d_state = 3 * n_s
+    off = 0
+    off_w_core = off
+    off += d_state * 3 * n_s * 2
+    off_w_in = off
+    off += d_in * 3 * n_s * 2
+    off_w_out = off
+    off += d_out * 3 * n_s * 2
+    off_b_core = off
+    off += 3 * n_s * 2
+    off_p1 = off
+    off += 3 * n_s * 2
+    off_p2 = off
+    off += n_s * 2
+    off_p3 = off
+    off += n_s * 2
+    off_out_bias = off
+    if has_bias:
+        off += d_out * 2
+    off += reserved
+    assert off == target, f"Tier {tier} layout mismatch: {off} != {target}"
+
+    return TierSpec(
+        tier=tier,
+        smem_bytes=target,
+        n_spinors=n_s,
+        d_state=d_state,
+        d_in=d_in,
+        d_out=d_out,
+        has_out_bias=has_bias,
+        reserved_bytes=reserved,
+        off_w_core=off_w_core,
+        off_w_in=off_w_in,
+        off_w_out=off_w_out,
+        off_b_core=off_b_core,
+        off_p1=off_p1,
+        off_p2=off_p2,
+        off_p3=off_p3,
+        off_out_bias=off_out_bias,
+    )
+
+
+TIER_SPECS: dict[Tier, TierSpec] = {
+    "32k": _make_tier_spec("32k"),
+    "64k": _make_tier_spec("64k"),
+}
+
+
+def pack_weights(
+    tier: Tier,
+    w_core: torch.Tensor,
+    w_in: torch.Tensor,
+    w_out: torch.Tensor,
+    b_core: torch.Tensor,
+    p1: torch.Tensor,
+    p2: torch.Tensor,
+    p3: torch.Tensor,
+    out_bias: torch.Tensor | None = None,
+    device: str | torch.device | None = None,
+) -> torch.Tensor:
+    """Pack float tensors into an exact fp16 uint8 blob of size 32,768 or 65,536 bytes.
+
+    Shapes:
+      w_core: [D_state, 3, N_s]  (input index j = src * 3 + c_in, output c_out, dst)
+      w_in:   [D_in, 3, N_s]
+      w_out:  [D_out, 3, N_s]
+      b_core: [3, N_s]
+      p1:     [3, N_s]           (omega for s2/h3, rms_g for real)
+      p2:     [N_s]              (gamma / step_scale / res_scale)
+      p3:     [N_s]              (alpha / curv_c / in_scale)
+      out_bias: [D_out] (used only in 64k tier; ignored/omitted in 32k)
+    """
+    spec = TIER_SPECS[tier]
+    n_s, d_s, d_in, d_out = spec.n_spinors, spec.d_state, spec.d_in, spec.d_out
+
+    assert tuple(w_core.shape) == (d_s, 3, n_s), f"w_core shape {tuple(w_core.shape)}"
+    assert tuple(w_in.shape) == (d_in, 3, n_s), f"w_in shape {tuple(w_in.shape)}"
+    assert tuple(w_out.shape) == (d_out, 3, n_s), f"w_out shape {tuple(w_out.shape)}"
+    assert tuple(b_core.shape) == (3, n_s), f"b_core shape {tuple(b_core.shape)}"
+    assert tuple(p1.shape) == (3, n_s), f"p1 shape {tuple(p1.shape)}"
+    assert tuple(p2.shape) == (n_s,), f"p2 shape {tuple(p2.shape)}"
+    assert tuple(p3.shape) == (n_s,), f"p3 shape {tuple(p3.shape)}"
+
+    parts: list[torch.Tensor] = [
+        w_core.detach().to(dtype=torch.float16).contiguous().view(-1),
+        w_in.detach().to(dtype=torch.float16).contiguous().view(-1),
+        w_out.detach().to(dtype=torch.float16).contiguous().view(-1),
+        b_core.detach().to(dtype=torch.float16).contiguous().view(-1),
+        p1.detach().to(dtype=torch.float16).contiguous().view(-1),
+        p2.detach().to(dtype=torch.float16).contiguous().view(-1),
+        p3.detach().to(dtype=torch.float16).contiguous().view(-1),
+    ]
+    if spec.has_out_bias:
+        if out_bias is None:
+            parts.append(torch.zeros(d_out, dtype=torch.float16, device=w_core.device))
+        else:
+            assert tuple(out_bias.shape) == (d_out,), f"out_bias shape {tuple(out_bias.shape)}"
+            parts.append(out_bias.detach().to(dtype=torch.float16).contiguous().view(-1))
+    if spec.reserved_bytes > 0:
+        parts.append(
+            torch.zeros(spec.reserved_bytes // 2, dtype=torch.float16, device=w_core.device)
+        )
+
+    packed_fp16 = torch.cat(parts, dim=0)
+    packed_u8 = packed_fp16.view(torch.uint8).contiguous()
+    if packed_u8.numel() != spec.smem_bytes:
+        raise RuntimeError(f"Packed size {packed_u8.numel()} != expected {spec.smem_bytes}")
+    if device is not None:
+        packed_u8 = packed_u8.to(device=device, non_blocking=False)
+    return packed_u8

@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+
+# Compiled CUDA / C++ extensions
+*.so
+*.o
+helion/csrc/_build/
+
+# Profiling / scratch / checkpoints
+*.ncu-rep
+*.nsys-rep
+*.tmp
+*.pt
+*.pth
+checkpoints/
+scratch/
