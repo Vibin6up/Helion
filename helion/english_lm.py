@@ -94,6 +94,83 @@ def build_slow_english_corpus(
     return full[:split], full[split:]
 
 
+def clean_story_text(text: str) -> str:
+    """Replace story boundary markers with clean paragraph breaks."""
+    cleaned = text.replace("<|endoftext|>", "\n\n")
+    return cleaned.replace("\r\n", "\n").strip() + "\n"
+
+
+def _truncate_words(text: str, max_words: int | None) -> str:
+    if max_words is None or max_words <= 0:
+        return text
+    parts = text.split(" ")
+    if len(parts) <= max_words:
+        return text
+    # Approximate fast word boundary without distorting newlines inside stories
+    words_seen = 0
+    for idx, tok in enumerate(text.split()):
+        words_seen += 1
+        if words_seen >= max_words:
+            break
+    # Slice proportionally, then snap to next whitespace boundary for clean text
+    est_chars = int(len(text) * (max_words / max(len(text.split()), 1)))
+    if est_chars >= len(text):
+        return text
+    cut = text.find("\n\n", est_chars)
+    if cut == -1 or cut > est_chars + 2048:
+        cut = text.find(" ", est_chars)
+    return (text[:cut] if cut > 0 else text[:est_chars]).strip() + "\n"
+
+
+def load_real_corpus(
+    corpus_file: str | Path,
+    val_file: str | Path | None = None,
+    max_train_words: int | None = None,
+    max_val_words: int | None = None,
+    val_ratio: float = 0.10,
+) -> tuple[str, str, dict[str, Any]]:
+    """Load real TinyStories / BabyLM text splits cleanly with optional word-cap slicing."""
+    tr_path = Path(corpus_file)
+    if not tr_path.exists():
+        raise FileNotFoundError(f"Corpus file not found: {tr_path}")
+    raw_tr = clean_story_text(tr_path.read_text(encoding="utf-8", errors="ignore"))
+
+    if val_file is not None:
+        va_path = Path(val_file)
+        if not va_path.exists():
+            raise FileNotFoundError(f"Validation file not found: {va_path}")
+        raw_va = clean_story_text(va_path.read_text(encoding="utf-8", errors="ignore"))
+        source = f"{tr_path.name}+{va_path.name}"
+    else:
+        split = int(len(raw_tr) * (1.0 - val_ratio))
+        snap = raw_tr.find("\n\n", split)
+        if snap != -1 and snap < split + 2048:
+            split = snap + 2
+        raw_va = raw_tr[split:]
+        raw_tr = raw_tr[:split]
+        source = tr_path.name
+
+    tr_text = _truncate_words(raw_tr, max_train_words)
+    va_text = _truncate_words(raw_va, max_val_words)
+    meta = {
+        "source": source,
+        "train_words": len(tr_text.split()),
+        "val_words": len(va_text.split()),
+        "train_bytes": len(tr_text.encode("utf-8")),
+        "val_bytes": len(va_text.encode("utf-8")),
+    }
+    return tr_text, va_text, meta
+
+
+def word_rep4(text: str) -> float:
+    """Word-level 4-gram repetition rate (0.0 = all unique, 1.0 = fully repetitive)."""
+    words = text.lower().split()
+    if len(words) < 4:
+        return 0.0
+    ngrams = [tuple(words[i : i + 4]) for i in range(len(words) - 3)]
+    return float(1.0 - (len(set(ngrams)) / len(ngrams)))
+
+
 class ByteTokenizer:
     vocab_size = 256
 
@@ -103,12 +180,20 @@ class ByteTokenizer:
     def decode(self, ids: list[int]) -> str:
         return bytes(max(0, min(255, int(i))) for i in ids).decode("utf-8", errors="replace")
 
+    def whitespace_token_ids(self) -> set[int]:
+        return {9, 10, 11, 12, 13, 32}
+
 
 class TinyBPETokenizer:
-    """Byte-level BPE tokenizer trained strictly on the train split (V=512)."""
+    """Byte-level BPE tokenizer trained strictly on the train split (default V=512)."""
 
-    def __init__(self, train_text: str, vocab_size: int = 512) -> None:
+    def __init__(self, train_text: str | None = None, vocab_size: int = 512, tokenizer_obj: Tokenizer | None = None) -> None:
         self.vocab_size = int(vocab_size)
+        if tokenizer_obj is not None:
+            self._tok = tokenizer_obj
+            self.vocab_size = int(tokenizer_obj.get_vocab_size())
+            return
+        assert train_text is not None, "train_text required when tokenizer_obj is None"
         tok = Tokenizer(BPE(unk_token=None))
         tok.pre_tokenizer = ByteLevelPreTok(add_prefix_space=False)
         tok.decoder = ByteLevelDecoder()
@@ -118,14 +203,39 @@ class TinyBPETokenizer:
             initial_alphabet=ByteLevelPreTok.alphabet(),
             special_tokens=[],
         )
-        tok.train_from_iterator([train_text[i : i + 65536] for i in range(0, min(len(train_text), 524288), 65536)], trainer=trainer)
+        sample_end = min(len(train_text), 2 * 1024 * 1024)
+        tok.train_from_iterator(
+            [train_text[i : i + 65536] for i in range(0, sample_end, 65536)],
+            trainer=trainer,
+        )
         self._tok = tok
+        self.vocab_size = int(tok.get_vocab_size())
 
     def encode(self, text: str) -> list[int]:
         return list(self._tok.encode(text).ids)
 
     def decode(self, ids: list[int]) -> str:
         return self._tok.decode([int(i) for i in ids])
+
+    def whitespace_token_ids(self) -> set[int]:
+        """Return token IDs representing pure whitespace (exempt from rep_penalty)."""
+        ws_ids: set[int] = set()
+        for tid in range(self.vocab_size):
+            dec = self._tok.decode([tid])
+            if dec != "" and dec.strip() == "":
+                ws_ids.add(tid)
+        return ws_ids
+
+    def save(self, path: str | Path) -> Path:
+        dest = Path(path)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        self._tok.save(str(dest))
+        return dest
+
+    @classmethod
+    def load(cls, path: str | Path) -> TinyBPETokenizer:
+        tok = Tokenizer.from_file(str(path))
+        return cls(train_text=None, vocab_size=tok.get_vocab_size(), tokenizer_obj=tok)
 
 
 class HelionSolisLM(nn.Module):
@@ -282,15 +392,19 @@ class HelionSolisLM(nn.Module):
         max_new_tokens: int = 80,
         temperature: float = 0.7,
         rep_penalty: float = 1.5,
+        exempt_token_ids: set[int] | None = None,
     ) -> tuple[list[int], float]:
-        """Autoregressive generation with exact GPT-BERT repetition penalty (~1.5)."""
+        """Autoregressive generation with repetition penalty (~1.5), exempting whitespace tokens."""
         device = self.emb.weight.device
         ids = list(prompt_ids)
+        exempt = exempt_token_ids if exempt_token_ids is not None else set()
         for _ in range(max_new_tokens):
             ctx = torch.tensor([ids[-128:]], dtype=torch.long, device=device)
             logits = self.forward(ctx)[0, -1, :].clone()
             if rep_penalty > 1.0:
                 for seen in set(ids[-64:]):
+                    if seen in exempt:
+                        continue
                     if logits[seen] > 0:
                         logits[seen] /= rep_penalty
                     else:
@@ -298,7 +412,6 @@ class HelionSolisLM(nn.Module):
             probs = F.softmax(logits / max(temperature, 1e-4), dim=-1)
             nxt = int(torch.multinomial(probs, 1).item())
             ids.append(nxt)
-        # Measure 4-gram repetition rate on generated suffix
         gen = ids[len(prompt_ids) :]
         if len(gen) < 4:
             rep4 = 0.0

@@ -22,10 +22,12 @@ from helion.english_lm import (
     TinyBPETokenizer,
     blimp_minimal_pairs,
     build_slow_english_corpus,
+    load_real_corpus,
+    word_rep4,
 )
 from helion.lorentz_core import LorentzH3Core
 from helion.models import HelionF1Module
-from helion.ncu_ingest import check_ncu_regression
+from helion.ncu_ingest import REQUIRED_NCU_METRICS, check_ncu_regression, parse_ncu_csv
 
 
 class TestG2G3S3(unittest.TestCase):
@@ -115,6 +117,35 @@ class TestG2G3S3(unittest.TestCase):
         x = torch.randn(16, 64, device="cuda") * 1.5
         _, state, _ = m.forward_ref(x, k_max=16, return_state=True)
         self.assertLess(m.max_invariant_error(state), 1e-4)
+
+    def test_06_real_corpus_loader_ws_exempt_and_math_pipe(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tr_p = Path(td) / "tr.txt"
+            va_p = Path(td) / "va.txt"
+            tr_p.write_text("Once upon a time there was a dog.<|endoftext|>A cat ran home.<|endoftext|>", encoding="utf-8")
+            va_p.write_text("She saw a bright star.<|endoftext|>He smiled warmly.<|endoftext|>", encoding="utf-8")
+            tr_t, va_t, meta = load_real_corpus(tr_p, val_file=va_p, max_train_words=100, max_val_words=100)
+            self.assertNotIn("<|endoftext|>", tr_t)
+            self.assertNotIn("<|endoftext|>", va_t)
+            self.assertGreater(meta["train_words"], 5)
+            tok = TinyBPETokenizer(tr_t * 20, vocab_size=300)
+            ws_ids = tok.whitespace_token_ids()
+            self.assertTrue(len(ws_ids) >= 1)
+            self.assertIn(" ", [tok.decode([i]) for i in ws_ids])
+            m = HelionSolisLM(vocab_size=tok.vocab_size, d_model=64, core_kind="s2", k_inner=2).cuda()
+            gen, _ = m.generate(tok.encode("Once upon "), max_new_tokens=12, rep_penalty=1.5, exempt_token_ids=ws_ids)
+            self.assertEqual(len(gen), 12)
+            self.assertEqual(word_rep4("one two three four five six"), 0.0)
+            self.assertGreater(word_rep4("a b c d a b c d a b"), 0.0)
+
+        self.assertIn("smsp__warp_issue_stalled_math_pipe_throttle_per_warp_active.pct", REQUIRED_NCU_METRICS)
+        csv_txt = (
+            '"ID","Kernel Name","Metric Name","Metric Value"\n'
+            '"0","helion_f1_persistent_kernel<48>","smsp__warp_issue_stalled_math_pipe_throttle_per_warp_active.pct","18.5"\n'
+        )
+        parsed = parse_ncu_csv(csv_txt)
+        k = next(iter(parsed["kernels"].values()))
+        self.assertEqual(k["smsp__warp_issue_stalled_math_pipe_throttle_per_warp_active.pct"]["value"], 18.5)
 
 
 if __name__ == "__main__":

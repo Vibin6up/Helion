@@ -87,3 +87,14 @@ Chronological record of every experiment, hardware check, win, partial pass, and
 
 - Built `helion/lorentz_core.py` (fixed initial `cosh` overflow via smooth ambient radial bound `max_radius=6.0`, achieving `inv_err = 1.14e-05–2.09e-05` with zero `NaN`s).
 - **Negative result:** Poincaré `h3` beat Lorentz `H³` on **both accuracy, anisotropy, and wall-clock speed** (`graph cw=0.05`: Poincaré **`94.47%` / `4.19×` / `9.2s`** vs Lorentz `93.75%` / `3.59×` / `12.9s`; `S_5 cw=0.05`: Poincaré **`54.56%` / `3.01×`** vs Lorentz `41.67%` / `2.62×`). Keep Poincaré `h3` for now.
+
+## Gate 1 NCU Trace Tooling & Real TinyStories Prep (`n018_g2_real_english_smoke`)
+
+- **Interactive `sudo ncu` blocker:** `sudo -n /usr/local/cuda/bin/ncu` requires interactive password authentication, so built `scripts/ingest_g1_ncu_traces.py` and added `smsp__warp_issue_stalled_math_pipe_throttle_per_warp_active.pct` to `helion/ncu_ingest.py` to auto-verify, sanitize, archive, and append `n019_g1_ncu_dyt_sfu` / `n020_g1_ncu_b1` once the user runs the interactive capture.
+- **Real TinyStories corpus fetched (`.gitignore`'d `data/`):** `data/tinystories_valid.txt` (`21.46 MiB`, `4,436,338` words, `27,630` stories) and `data/tinystories_10m_train.txt` (`55.00 MiB`, `11,367,478` words, `70,308` stories).
+- **Pipeline upgrades (`helion/english_lm.py`, `benchmarks/g2_slow_english.py`):** Default `BPE-512`, `12` whitespace tokens exempted from `rep_penalty=1.5`, weak-ref `Rho-1` disabled by default (`--enable-rho1` requires `--ref-ckpt`), default head-to-head `s2` vs `rg_lru` (`h3` opt-in), `0.5`-epoch checkpoints + hard `2`-epoch overfit watch + `0o600` saves to `.gitignore`'d `checkpoints/`.
+- **Real TinyStories smoke test (`200K` tr / `40K` val words, `2` epochs, seed `42`):**
+  - `s2_bpe512`: **`2.371` BPB**, **`56.0%` BLiMP**, `0.00` tok/word rep4, `0.991` conf AUROC (`433.5K tok/s`, `1.9s`).
+  - `h3_bpe512`: `2.441` BPB, `52.0%` BLiMP, `0.00` tok/word rep4, `0.996` conf AUROC (`398.0K tok/s`, `2.1s`).
+  - `rg_lru_bpe512`: **`2.244` BPB**, **`56.0%` BLiMP**, `0.00` tok/word rep4, `0.998` conf AUROC (`529.7K tok/s`, `1.6s`).
+  - Projected full `10M`-word (`s2` vs `rg_lru`, `3` epochs, `3` seeds) ETA: **`~14.1 min`** (`~2.3 min` per single model/seed).

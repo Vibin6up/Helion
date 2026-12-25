@@ -12,11 +12,13 @@ dist/
 *.o
 helion/csrc/_build/
 
-# Profiling / scratch / checkpoints
+# Profiling / scratch / checkpoints / corpora
 *.ncu-rep
 *.nsys-rep
+ncu_*.csv
 *.tmp
 *.pt
 *.pth
 checkpoints/
+data/
 scratch/

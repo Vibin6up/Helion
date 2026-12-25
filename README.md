@@ -63,7 +63,10 @@ PYTHONPATH=. python3 benchmarks/g1_core_trials.py
 PYTHONPATH=. python3 benchmarks/g1_solis_trials.py
 PYTHONPATH=. python3 benchmarks/g1_safety_trials.py
 PYTHONPATH=. python3 benchmarks/g1_single_stream_bench.py
-PYTHONPATH=. python3 benchmarks/g2_slow_english.py
+PYTHONPATH=. python3 benchmarks/g2_slow_english.py \
+  --corpus-file data/tinystories_10m_train.txt \
+  --val-file data/tinystories_valid.txt \
+  --epochs 3 --seeds 42,43,44 --models s2,rg_lru
 PYTHONPATH=. python3 benchmarks/g3_discord_lab_sim.py
 PYTHONPATH=. python3 benchmarks/s3_lorentz_check.py
 ```
@@ -98,4 +101,5 @@ sudo env PYTHONPATH=".:$HOME/.local/lib/python3.14/site-packages" \
   /usr/local/cuda/bin/ncu \
   --metrics lts__t_bytes.sum,dram__bytes.sum,l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum,l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_st.sum,smsp__warp_issue_stalled_mio_throttle_per_warp_active.pct,lts__t_sector_hit_rate.pct \
   --csv python3 benchmarks/f1_ncu_target.py --variant s2 --tier 64k --K 16 --batch 1 > ncu_b1.csv
+PYTHONPATH=. python3 scripts/ingest_g1_ncu_traces.py --dyt-csv ncu_dyt.csv --b1-csv ncu_b1.csv
 ```
