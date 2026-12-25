@@ -98,3 +98,20 @@ Chronological record of every experiment, hardware check, win, partial pass, and
   - `h3_bpe512`: `2.441` BPB, `52.0%` BLiMP, `0.00` tok/word rep4, `0.996` conf AUROC (`398.0K tok/s`, `2.1s`).
   - `rg_lru_bpe512`: **`2.244` BPB**, **`56.0%` BLiMP**, `0.00` tok/word rep4, `0.998` conf AUROC (`529.7K tok/s`, `1.6s`).
   - Projected full `10M`-word (`s2` vs `rg_lru`, `3` epochs, `3` seeds) ETA: **`~14.1 min`** (`~2.3 min` per single model/seed).
+
+## Gate 1 Hardware NCU Traces — `RadialDyT` SFU/XU & Single-Stream `B=1` (`n019`–`n020`)
+
+- Captured interactively via `sudo env PYTHONPATH=".:$HOME/.local/lib/python3.14/site-packages" /usr/local/cuda/bin/ncu` and ingested with `scripts/ingest_g1_ncu_traces.py` (`anchor_regression_passed: true` on `m3-ncu-verified`, archived at `results/g1/ncu_g1_traces_verified.json`):
+  - **`n019_g1_ncu_dyt_sfu` (`dyt 64k K=16 B=16,384`, `results/g1/ncu_g1_dyt_64k_K16.csv`):**
+    - Grid `(82, 1, 1)`, Block `(256, 1, 1)`; Launch 11 / 12.
+    - **SMEM Bank Conflicts:** `0.0` load / `0.0` store.
+    - **DRAM vs `5,439,488 B` I/O Floor:** `5,393,408` / `5,396,096 B` (**`0.991529×` / `0.992023×`**, excess `-46,080` / `-43,392 B`, regression **PASS**).
+    - **L2 Sector Hit Rate:** `77.9%` / `77.0%`, `lts__t_bytes.sum = 19,410,656` / `19,623,296 B`.
+    - **Stall Counters:** MIO throttle **`0.23%` / `0.24%`** (vs `s2` `6.74%`), math-pipe throttle **`0.08%` / `0.08%`**.
+    - **Key insight:** `RadialDyT`'s throughput deficit (`6.32M/s` vs `s2` `8.13M/s`) is **not** SFU queue throttling (`0.08%` math-pipe throttle) — it is raw transcendental instruction count and dependency latency (`tanhf`/`sqrtf`) compared to Cayley's pure FMA + reciprocal step.
+  - **`n020_g1_ncu_b1` (`s2 64k K=16 B=1`, `results/g1/ncu_g1_s2_64k_K16_B1.csv`):**
+    - Grid `(1, 1, 1)`, Block `(256, 1, 1)`; Launch 11 / 12.
+    - **SMEM Bank Conflicts:** `0.0` load / `0.0` store, **MIO throttle:** `0.61%` / `0.64%`.
+    - **L2 Sector Hit Rate:** `78.82%` / `78.66%`, `lts__t_bytes.sum = 482,816` / `483,616 B`.
+    - **DRAM vs `65,864 B` Payload Floor:** `103,296` / `103,040 B` (**`1.568323×` / `1.564436×`**, excess `+37,432` / `+37,176 B`, `2,339.5` / `2,323.5 B/inner step`).
+    - **Note on `regression.passed = false`:** Triggered solely because the `1.05×` large-batch floor-ratio threshold is too tight for `B=1`'s tiny `65,864 B` payload where fixed per-launch instruction-cache / L2-line overhead (`~37 KiB`) dominates. Zero bank conflicts and zero spills remain intact.

@@ -1,0 +1,141 @@
+{
+  "timestamp_utc": "2026-12-25T19:53:18.163400+00:00",
+  "anchor_regression_passed": true,
+  "dyt_64k_K16_B16384": {
+    "csv_path": "results/g1/ncu_g1_dyt_64k_K16.csv",
+    "io_floor_bytes": 5439488,
+    "regression": {
+      "passed": true,
+      "reason": "ok",
+      "checks": [
+        {
+          "launch_id": "11",
+          "ld_bank_conflicts": 0.0,
+          "st_bank_conflicts": 0.0,
+          "dram_bytes": 5393408.0,
+          "dram_over_io_floor": 0.991529,
+          "mio_throttle_pct": 0.23,
+          "passed": true
+        },
+        {
+          "launch_id": "12",
+          "ld_bank_conflicts": 0.0,
+          "st_bank_conflicts": 0.0,
+          "dram_bytes": 5396096.0,
+          "dram_over_io_floor": 0.992023,
+          "mio_throttle_pct": 0.24,
+          "passed": true
+        }
+      ]
+    },
+    "launches": [
+      {
+        "id": 11,
+        "kernel_name": "void <unnamed>::helion_f1_persistent_kernel<48, 64, 16, 1, 65536, 3, 8>(const unsigned char *, const float *, float *, int *, float *, int, int, float, float)",
+        "block_size": "(256, 1, 1)",
+        "grid_size": "(82, 1, 1)",
+        "metrics": {
+          "dram__bytes.sum": 5393408.0,
+          "l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum": 0.0,
+          "l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_st.sum": 0.0,
+          "lts__t_bytes.sum": 19410656.0,
+          "lts__t_sector_hit_rate.pct": 77.9,
+          "smsp__warp_issue_stalled_math_pipe_throttle_per_warp_active.pct": 0.08,
+          "smsp__warp_issue_stalled_mio_throttle_per_warp_active.pct": 0.23
+        },
+        "dram_over_io_floor_ratio": 0.991529,
+        "excess_dram_bytes": -46080,
+        "excess_dram_bytes_per_inner_step": -0.1758
+      },
+      {
+        "id": 12,
+        "kernel_name": "void <unnamed>::helion_f1_persistent_kernel<48, 64, 16, 1, 65536, 3, 8>(const unsigned char *, const float *, float *, int *, float *, int, int, float, float)",
+        "block_size": "(256, 1, 1)",
+        "grid_size": "(82, 1, 1)",
+        "metrics": {
+          "dram__bytes.sum": 5396096.0,
+          "l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum": 0.0,
+          "l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_st.sum": 0.0,
+          "lts__t_bytes.sum": 19623296.0,
+          "lts__t_sector_hit_rate.pct": 77.0,
+          "smsp__warp_issue_stalled_math_pipe_throttle_per_warp_active.pct": 0.08,
+          "smsp__warp_issue_stalled_mio_throttle_per_warp_active.pct": 0.24
+        },
+        "dram_over_io_floor_ratio": 0.992023,
+        "excess_dram_bytes": -43392,
+        "excess_dram_bytes_per_inner_step": -0.1655
+      }
+    ],
+    "vs_s2_m3_baseline": {
+      "s2_mio_throttle_pct": 6.74,
+      "dyt_mio_throttle_pct": 0.24,
+      "dyt_math_pipe_throttle_pct": 0.08,
+      "s2_dram_bytes": 5465472.0,
+      "dyt_dram_bytes": 5396096.0
+    }
+  },
+  "s2_64k_K16_B1": {
+    "csv_path": "results/g1/ncu_g1_s2_64k_K16_B1.csv",
+    "io_floor_bytes": 65864,
+    "regression": {
+      "passed": false,
+      "reason": "threshold_exceeded",
+      "checks": [
+        {
+          "launch_id": "11",
+          "ld_bank_conflicts": 0.0,
+          "st_bank_conflicts": 0.0,
+          "dram_bytes": 103296.0,
+          "dram_over_io_floor": 1.568323,
+          "mio_throttle_pct": 0.61,
+          "passed": false
+        },
+        {
+          "launch_id": "12",
+          "ld_bank_conflicts": 0.0,
+          "st_bank_conflicts": 0.0,
+          "dram_bytes": 103040.0,
+          "dram_over_io_floor": 1.564436,
+          "mio_throttle_pct": 0.64,
+          "passed": false
+        }
+      ]
+    },
+    "launches": [
+      {
+        "id": 11,
+        "kernel_name": "void <unnamed>::helion_f1_persistent_kernel<48, 64, 16, 1, 65536, 0, 8>(const unsigned char *, const float *, float *, int *, float *, int, int, float, float)",
+        "block_size": "(256, 1, 1)",
+        "grid_size": "(1, 1, 1)",
+        "metrics": {
+          "dram__bytes.sum": 103296.0,
+          "l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum": 0.0,
+          "l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_st.sum": 0.0,
+          "lts__t_bytes.sum": 482816.0,
+          "lts__t_sector_hit_rate.pct": 78.82,
+          "smsp__warp_issue_stalled_mio_throttle_per_warp_active.pct": 0.61
+        },
+        "dram_over_io_floor_ratio": 1.568323,
+        "excess_dram_bytes": 37432,
+        "excess_dram_bytes_per_inner_step": 2339.5
+      },
+      {
+        "id": 12,
+        "kernel_name": "void <unnamed>::helion_f1_persistent_kernel<48, 64, 16, 1, 65536, 0, 8>(const unsigned char *, const float *, float *, int *, float *, int, int, float, float)",
+        "block_size": "(256, 1, 1)",
+        "grid_size": "(1, 1, 1)",
+        "metrics": {
+          "dram__bytes.sum": 103040.0,
+          "l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum": 0.0,
+          "l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_st.sum": 0.0,
+          "lts__t_bytes.sum": 483616.0,
+          "lts__t_sector_hit_rate.pct": 78.66,
+          "smsp__warp_issue_stalled_mio_throttle_per_warp_active.pct": 0.64
+        },
+        "dram_over_io_floor_ratio": 1.564436,
+        "excess_dram_bytes": 37176,
+        "excess_dram_bytes_per_inner_step": 2323.5
+      }
+    ]
+  }
+}
