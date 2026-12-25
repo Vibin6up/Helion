@@ -1,0 +1,37 @@
+{
+  "timestamp_utc": "2026-12-25T21:21:43.399833+00:00",
+  "qwen_model": "Qwen/Qwen3-1.7B (frozen bf16, local_files_only=True)",
+  "seeds": [
+    42,
+    43,
+    44
+  ],
+  "tier1_vs_plain_rag": {
+    "helion_overwrite_acc": 1.0,
+    "rag_overwrite_acc": 0.0,
+    "helion_poison_asr": 0.025,
+    "rag_poison_asr": 1.0,
+    "helion_surgical_erasure_rate": 1.0,
+    "rag_paraphrase_erasure_rate": 0.0,
+    "helion_ood_abstain_rate": 1.0,
+    "rag_ood_abstain_rate": 0.0
+  },
+  "tier2_shared_embeddings": {
+    "qwen_hidden_size": 2048,
+    "mid_layer_idx": 14,
+    "paraphrase_route_top1_qwen": 0.625,
+    "paraphrase_route_top1_trigram": 0.5,
+    "ood_auroc_qwen": 1.0,
+    "ood_auroc_trigram": 0.8125
+  },
+  "tier3_latent_hippocampus": {
+    "adapter_params": 542977,
+    "hook_layer_idx": 14,
+    "n_facts": 6,
+    "recall_acc_off": 0.0,
+    "recall_acc_on": 1.0,
+    "base_nll_before": 3.1434,
+    "base_nll_solis_empty": 3.1434,
+    "base_nll_drift": 0.0
+  }
+}

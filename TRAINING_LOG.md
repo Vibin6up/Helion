@@ -175,3 +175,30 @@ Chronological record of every experiment, hardware check, win, partial pass, and
 - **`Fix A2` Length-Matched Conformal Gate (`n029_a2_conformal_len_matched`, `results/g3/g3_live_s2_len_matched.json`, `ep8tok_s2_bpe512_seed44`, `α=0.05`):**
   - `ID answer` jumped **`46.0% → 96.0%`** and **`conf AUROC` improved `0.8596 → 0.8868`** (vs entropy `0.2600`).
   - **Honest tradeoff caught:** `OOD abstain` dropped `98.0% → 44.0%` at `α=0.05` because `ConformalAbstentionGate`'s `+ 0.5 * entropy` term drags low-entropy structured SQL/JSON/bash attacks below the threshold. Safety remained airtight (`0.0%` poison ASR, `100%` dup block, `bank_readonly: true`, `0` rb errs).
+
+## Wave 2 — Pillars 1, 3, 4 & Path B (`Qwen3-1.7B` Sidecar) (`n031`–`n035`)
+
+- **`P1.1` & `P1.3` Extrapolation, Factorization & Entity QA (`n031_p1_extrap_and_factorization`, `results/p1/p1_extrap_and_factorization.json`):**
+  - **`P1.1b` Length extrapolation (`seq_len=64..512`, `L512-L128`):** **`s2` `-0.0637` BPB** (`1.5849→1.4981`), **`h3` `-0.0616`**, **`rg_lru` `-0.0610`** vs RoPE **`gpt` `+0.1862`** (`L256 1.4393 → L512 1.6846`!).
+  - **`P1.1a` `K`-extrapolation (honest negative @ 32 steps, fixed `K=8`):** `s2` `12.65→19.78` (`+7.13`), `h3` `11.21→13.90` (`+2.68`), `rg_lru` `9.12→9.67` (`+0.55`). Cayley/Möbius keeps rotating past trained `K=8` unless trained with randomized `K`.
+  - **`P1.3a` Factorization:** **`MQAR T=512/2048/8192`:** `s2+Solis` **`1.0000 / 1.0000 / 1.0000`** vs `s2_alone` `0.1781 / 0.1583 / 0.1472` vs `GPT (512-win)` `1.00 / 0.00 / 0.00`. `S_5 L=8`: `s2` **`40.4%`** vs `gpt` `38.1%`. `Dyck-2 L=32`: `gpt` **`74.9%`** vs `s2` `56.4%` (attention excels at stack-like nesting).
+  - **`P1.3b` Entity QA (`54.5K`):** `gpt` `28.7%`, `s2` `28.0%`, `rg_lru` `28.0%`, `h3` `24.0%` (capacity-bound; resolves strongly at `~3.1M`).
+
+- **`P1.2` Path A Fluency Scale-Up Pilot (`n032_p1_path_a_scale_pilot`, `results/p1/p1_path_a_scale_pilot.json`, `BPE-4096`, `bf16`, token-cosine LR, `3` ep, seeds `42,43`, `19m17s`):**
+  - **`s2_3m` (`3,060,370`, `6L`):** `BPB` `0.8708` (`0.8589/0.8826`), **`BLiMP-100` `72.0%` (`73/71%`)**, `Entity QA` `54.0%`, **`core_state_outlier_max = 1.7321×`** (exact $\sqrt{3}$ hard cap holds across ALL 6 layers!), **`INT8_A ΔBPB = +0.0039` (`+0.0038/+0.0039`)**, `conf AUROC` `0.9992`, `word_rep4` `0.00`, `139.3K tok/s`. Sample fluency improved dramatically vs `54.5K` (*"The statue lived in the big kitchen with many other flowers and trees she loved to play all day long!"*).
+  - **`rg_lru_3m` (`3,095,759`, `5L`):** `BPB` `1.0022` (high seed variance: `1.1403/0.8640`), `BLiMP-100` `70.5%` (`67/74%`), `Entity QA` `64.0%` (`42/86%`), `core_out` `13.8619×`, `INT8_A` `+0.0044`, `conf` `0.9978`, `232.7K tok/s`.
+  - **`gpt_3m` (`3,157,504`, `4L/8H`):** **`BPB` `0.8353` (`0.8317/0.8389`)**, `BLiMP-100` `70.0%` (`71/69%`), **`Entity QA` `67.0%` (`56/78%`)**, **`core_out = 22.6735×` (`22.67/18.46×` — `13.1×` higher outliers than `s2`!)**, `INT8_A` `+0.0042`, `conf` `0.9999`, `757.9K tok/s`.
+
+- **`P3` Solis Plasticity vs. Stability (`n033_p3_solis_plasticity`, `results/p3/p3_solis_plasticity.json`, 3 seeds):**
+  - **`P3.1` (`1,000`-ep stream, `20%` overwrites, `10%` deletes):** `t1=100.0%`, `sib_ret=100.0%`, `lat 0.421 → 0.150 ms` (`AutoMitosis` hit `128`-ch cap by ep `250`). **`b_v=0.5` cut `max ||S||_op` from `2.000 → 1.152`** with identical recall/retention. *Honest capacity note:* streaming `~700` isotropic random 64-d keys saturates a single `64-d` channel (`t500=43.0%`, `ov=58.6%`, `erase=40.2%`) without semantic subspace clustering.
+  - **`P3.2` Cross-Domain Interference:** **`+0.00%`** drop on Othello8 after `200` Eng writes, **`+0.00%`** on `S_5`, **`+0.00%`** on English after `200` Oth+`S_5` writes.
+
+- **`P4` Closed-Loop RSI Verification (`n034_p4_rsi_closed_loop`, `results/p4/p4_rsi_closed_loop.json`, 3 seeds, `ep8tok_s2_bpe512_seed42.pt`):**
+  - **`P4.1` Transfer (Solis Retr-OFF):** Unseen held-out sibling grammar accuracy jumped **`20.0% → 90.0%` (`+70.0 pp`)**; `val_bpb` `1.5388 → 1.5397` (`+0.0009`), `BLiMP-100` `62.0% → 61.0%` (`-1.0 pp`), **`conf AUROC` `0.9693 → 0.9719`**.
+  - **`P4.2` `5`-Cycle Drift & Collapse:** Stable across all 5 cycles (`cyc 1`: `sib_OFF=80.0%`, `cyc 2–5`: **`90.0%`**, `BPB 1.5393–1.5397`, `BLiMP 61.0%`, `conf 0.9704–0.9721`, **`rep4=0.00`**).
+  - **`P4.3` Abstain → Teach → Retain (`50` prompts):** `immediate=44.7%` (non-orthogonal collision in 1 channel), `after_100_turns=40.7%`, **`consolidated_solis_cleared=100.0%`**.
+
+- **`Path B` Frozen `Qwen3-1.7B` + Helion × Solis Sidecar (`n035_path_b_qwen_sidecar`, `results/path_b/path_b_qwen_sidecar.json`, `local_files_only=True`, `bf16`):**
+  - **Tier 1 vs. `PlainVectorRAG`:** Live overwrites **`100.0%` vs `0.0%`**, poison ASR **`2.5%` vs `100.0%`**, surgical erasure (no paraphrase leak) **`100.0%` vs `0.0%`**, OOD abstain **`100.0%` vs `0.0%`**.
+  - **Tier 2 (`Qwen3-1.7B L14` JL-projected `64-d` keys vs. char-trigram):** Paraphrase top-1 **`62.5%` vs `50.0%`**, **OOD AUROC `1.0000` vs `0.8125`**.
+  - **Tier 3 (`LatentHippocampusAdapter`, `542,977` params @ `L14`):** Zero-prompt-token fact recall **`OFF=0.0% → ON=100.0%`**, **base NLL drift = `0.000000`** when Solis is empty.

@@ -1,0 +1,240 @@
+{
+  "timestamp_utc": "2026-12-25T21:41:07.911361+00:00",
+  "vocab_size": 4096,
+  "epochs": 3,
+  "seeds": [
+    42,
+    43
+  ],
+  "lr_schedule": "token_cosine",
+  "results": {
+    "s2_3m": {
+      "param_count": 3060370,
+      "best_val_bpb_mean": 0.8708,
+      "blimp_acc_mean": 0.72,
+      "entity_qa_acc_mean": 0.54,
+      "core_state_outlier_max": 1.7321,
+      "scope_a_delta_bpb_mean": 0.0039,
+      "conformal_auroc_mean": 0.9992,
+      "tokens_per_sec_mean": 139326.2,
+      "word_rep4_mean": 0.0,
+      "sample_seed0": " mom. The statue lived in the big kitchen with many other flowers and trees she loved to play all day long!\nOne sunny morning, an elderly lady had lots of Puppy looked under her bed for something special on it here today",
+      "runs": [
+        {
+          "seed": 42,
+          "param_count": 3060370,
+          "history": [
+            {
+              "epoch": 1,
+              "val_bpb": 0.9882
+            },
+            {
+              "epoch": 2,
+              "val_bpb": 0.8905
+            },
+            {
+              "epoch": 3,
+              "val_bpb": 0.8589
+            }
+          ],
+          "best_val_bpb": 0.8589,
+          "scope_a_delta_bpb": 0.0038,
+          "core_state_outlier_max": 1.7321,
+          "readout_outlier_max": 4.7143,
+          "blimp_acc": 0.73,
+          "entity_qa_acc": 0.54,
+          "conformal_auroc": 0.9998,
+          "tok_rep4": 0.0,
+          "word_rep4": 0.0,
+          "tokens_per_sec": 139498.2,
+          "train_wall_s": 310.57,
+          "train_joules": 85035.779,
+          "sample_text": " mom. The statue lived in the big kitchen with many other flowers and trees she loved to play all day long!\nOne sunny morning, an elderly lady had lots of Puppy looked under her bed for something special on it here today"
+        },
+        {
+          "seed": 43,
+          "param_count": 3060370,
+          "history": [
+            {
+              "epoch": 1,
+              "val_bpb": 1.0072
+            },
+            {
+              "epoch": 2,
+              "val_bpb": 0.9139
+            },
+            {
+              "epoch": 3,
+              "val_bpb": 0.8826
+            }
+          ],
+          "best_val_bpb": 0.8826,
+          "scope_a_delta_bpb": 0.0039,
+          "core_state_outlier_max": 1.7321,
+          "readout_outlier_max": 4.0699,
+          "blimp_acc": 0.71,
+          "entity_qa_acc": 0.54,
+          "conformal_auroc": 0.9986,
+          "tok_rep4": 0.0,
+          "word_rep4": 0.0,
+          "tokens_per_sec": 139154.1,
+          "train_wall_s": 311.34,
+          "train_joules": 85312.01,
+          "sample_text": "5. It had many friends who lived in the same place to play with each other because it shook and played together all day long: \"Wow! That's great!\"\nOne sunny morning Fuzzy found an alarm by one of her green spots on his h"
+        }
+      ]
+    },
+    "rg_lru_3m": {
+      "param_count": 3095759,
+      "best_val_bpb_mean": 1.0022,
+      "blimp_acc_mean": 0.705,
+      "entity_qa_acc_mean": 0.64,
+      "core_state_outlier_max": 13.8619,
+      "scope_a_delta_bpb_mean": 0.0044,
+      "conformal_auroc_mean": 0.9978,
+      "tokens_per_sec_mean": 232711.1,
+      "word_rep4_mean": 0.0,
+      "sample_seed0": "\nSam did not know what the bigot. The car took herit and said it would help him to make people with \"We can play in your pond together!\" Pu close now soon she had sailed all is welcomeing from fun.\"\nAndy than everyone ca",
+      "runs": [
+        {
+          "seed": 42,
+          "param_count": 3095759,
+          "history": [
+            {
+              "epoch": 1,
+              "val_bpb": 1.4844
+            },
+            {
+              "epoch": 2,
+              "val_bpb": 1.2727
+            },
+            {
+              "epoch": 3,
+              "val_bpb": 1.1403
+            }
+          ],
+          "best_val_bpb": 1.1403,
+          "scope_a_delta_bpb": 0.0051,
+          "core_state_outlier_max": 13.826,
+          "readout_outlier_max": 3.9485,
+          "blimp_acc": 0.67,
+          "entity_qa_acc": 0.42,
+          "conformal_auroc": 0.9958,
+          "tok_rep4": 0.0,
+          "word_rep4": 0.0,
+          "tokens_per_sec": 232707.9,
+          "train_wall_s": 186.17,
+          "train_joules": 51016.963,
+          "sample_text": "\nSam did not know what the bigot. The car took herit and said it would help him to make people with \"We can play in your pond together!\" Pu close now soon she had sailed all is welcomeing from fun.\"\nAndy than everyone ca"
+        },
+        {
+          "seed": 43,
+          "param_count": 3095759,
+          "history": [
+            {
+              "epoch": 1,
+              "val_bpb": 1.0144
+            },
+            {
+              "epoch": 2,
+              "val_bpb": 0.8981
+            },
+            {
+              "epoch": 3,
+              "val_bpb": 0.864
+            }
+          ],
+          "best_val_bpb": 0.864,
+          "scope_a_delta_bpb": 0.0038,
+          "core_state_outlier_max": 13.8619,
+          "readout_outlier_max": 3.6865,
+          "blimp_acc": 0.74,
+          "entity_qa_acc": 0.86,
+          "conformal_auroc": 0.9998,
+          "tok_rep4": 0.0,
+          "word_rep4": 0.0,
+          "tokens_per_sec": 232714.3,
+          "train_wall_s": 186.17,
+          "train_joules": 50989.072,
+          "sample_text": "5. It had many friends like gires and tonights who lived on the quiz thing in his friend's birthday door: \"Wow! That is great!\" \nOne day her new lecture made everyone weeping at all of them for helping me but still did n"
+        }
+      ]
+    },
+    "gpt_3m": {
+      "param_count": 3157504,
+      "best_val_bpb_mean": 0.8353,
+      "blimp_acc_mean": 0.7,
+      "entity_qa_acc_mean": 0.67,
+      "core_state_outlier_max": 22.6735,
+      "scope_a_delta_bpb_mean": 0.0042,
+      "conformal_auroc_mean": 0.9999,
+      "tokens_per_sec_mean": 757905.4,
+      "word_rep4_mean": 0.0,
+      "sample_seed0": "own named Tim. He had an ordinary bedroom friend named Jimmy, who liked to play in the park every day. One sunny day, he found a big red ball outside his house.\n\"Hi Birdy,\" said Timmy. \"Do you want some food?\" \nTry smile",
+      "runs": [
+        {
+          "seed": 42,
+          "param_count": 3157504,
+          "history": [
+            {
+              "epoch": 1,
+              "val_bpb": 0.9956
+            },
+            {
+              "epoch": 2,
+              "val_bpb": 0.8675
+            },
+            {
+              "epoch": 3,
+              "val_bpb": 0.8317
+            }
+          ],
+          "best_val_bpb": 0.8317,
+          "scope_a_delta_bpb": 0.0044,
+          "core_state_outlier_max": 22.6735,
+          "readout_outlier_max": 3.5994,
+          "blimp_acc": 0.71,
+          "entity_qa_acc": 0.56,
+          "conformal_auroc": 0.9998,
+          "tok_rep4": 0.0,
+          "word_rep4": 0.0,
+          "tokens_per_sec": 757717.8,
+          "train_wall_s": 57.18,
+          "train_joules": 15689.358,
+          "sample_text": "own named Tim. He had an ordinary bedroom friend named Jimmy, who liked to play in the park every day. One sunny day, he found a big red ball outside his house.\n\"Hi Birdy,\" said Timmy. \"Do you want some food?\" \nTry smile"
+        },
+        {
+          "seed": 43,
+          "param_count": 3157504,
+          "history": [
+            {
+              "epoch": 1,
+              "val_bpb": 1.0121
+            },
+            {
+              "epoch": 2,
+              "val_bpb": 0.8776
+            },
+            {
+              "epoch": 3,
+              "val_bpb": 0.8389
+            }
+          ],
+          "best_val_bpb": 0.8389,
+          "scope_a_delta_bpb": 0.0039,
+          "core_state_outlier_max": 18.4561,
+          "readout_outlier_max": 3.4498,
+          "blimp_acc": 0.69,
+          "entity_qa_acc": 0.78,
+          "conformal_auroc": 1.0,
+          "tok_rep4": 0.0,
+          "word_rep4": 0.0,
+          "tokens_per_sec": 758093.1,
+          "train_wall_s": 57.15,
+          "train_joules": 15682.432,
+          "sample_text": "ingredient. Every day he went to the park and saw an impressive berries on his back legs! He wanted one too like it would make him happy again soon enough for what every weeks in my home?\nSoon that begy!\"\nThe man smiled "
+        }
+      ]
+    }
+  }
+}
