@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import subprocess
@@ -86,13 +87,19 @@ def _attempt_ncu(variant: str, tier: str, k_val: int, batch: int = 16384) -> dic
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--out", default="results/f1/residency_bench_v2.json")
+    parser.add_argument("--dag-node", default="n003_f1_v2_residency")
+    parser.add_argument("--parent", default="n001_f1_residency")
+    args = parser.parse_args()
+
     os.environ.setdefault("CUDA_HOME", "/usr/local/cuda")
     get_f1_extension()
     ptxas = capture_ptxas_report()
     meter = NVMLMeter(device_index=0)
 
     batch = 131072
-    repeats_per_trial = 20
+    repeats_per_trial = 40
     seeds = [42, 43, 44]
     k_values = [4, 8, 12, 16]
     tiers: list[Tier] = ["32k", "64k"]
@@ -141,7 +148,7 @@ def main() -> None:
 
                     # Match ptxas entry
                     p_info = next(
-                        (p for p in ptxas["kernels"] if p.get("variant") == variant and p.get("tier") == tier),
+                        (p for p in ptxas["kernels"] if p.get("family") == "f1" and p.get("variant") == variant and p.get("tier") == tier),
                         {},
                     )
                     rec = {
@@ -202,7 +209,7 @@ def main() -> None:
             "records": results,
             "ncu": ncu_results,
         }
-        out_path = Path("results/f1/residency_bench.json")
+        out_path = Path(args.out)
         atomic_write_json(out_path, payload, mode=0o644)
 
         # Summarize K=16 speedups vs real control
@@ -221,21 +228,21 @@ def main() -> None:
         summary["ptxas_any_spill"] = ptxas["any_spill"]
 
         DagLogger().record(
-            node_id="n001_f1_residency",
-            parent_ids=[],
-            stage="f1_residency",
+            node_id=args.dag_node,
+            parent_ids=[args.parent] if args.parent else [],
+            stage="f1_residency_v2",
             metrics=summary,
             ncu_profile_path=None,
             nvml_ledger_path=str(out_path),
             note=(
-                f"Persistent SMEM F1 kernels (32k/64k, cp.async load) across K=4..16, B={batch}, 3 seeds.\n"
-                f"PTXAS any_spill={ptxas['any_spill']}.\n"
+                f"Persistent SMEM F1-v2 (32k=4w x2/SM, 64k=8w x1/SM) across K=4..16, B={batch}, 3 seeds.\n"
+                f"PTXAS any_spill={ptxas['any_spill']} across {len(ptxas['kernels'])} kernels.\n"
                 f"32k K=16 speedup vs real: s2={summary['32k_K16_s2_vs_real_speedup']}x, h3={summary['32k_K16_h3_vs_real_speedup']}x.\n"
                 f"64k K=16 speedup vs real: s2={summary['64k_K16_s2_vs_real_speedup']}x, h3={summary['64k_K16_h3_vs_real_speedup']}x.\n"
                 f"ncu status: {first_probe['status']} (counters null when unprivileged)."
             ),
         )
-        print(f"\nSaved {out_path} and appended DAG node n001_f1_residency.")
+        print(f"\nSaved {out_path} and appended DAG node {args.dag_node}.")
     finally:
         meter.close()
 

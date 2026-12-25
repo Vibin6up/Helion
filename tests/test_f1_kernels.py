@@ -22,7 +22,7 @@ class TestHelionF1Kernels(unittest.TestCase):
 
     def test_01_ptxas_zero_spill(self) -> None:
         self.assertEqual(self.ptxas["returncode"], 0, msg=f"ptxas check failed: {self.ptxas}")
-        self.assertEqual(len(self.ptxas["kernels"]), 6, msg=f"Expected 6 kernels, got {self.ptxas['kernels']}")
+        self.assertGreaterEqual(len(self.ptxas["kernels"]), 6, msg=f"Expected >=6 kernels, got {self.ptxas['kernels']}")
         for k in self.ptxas["kernels"]:
             self.assertEqual(k["spill_stores"], 0, msg=f"Spill stores in {k}")
             self.assertEqual(k["spill_loads"], 0, msg=f"Spill loads in {k}")

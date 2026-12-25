@@ -1,4 +1,4 @@
-"""Build & load standalone CUDA shared library for Helion F1 kernels via ctypes.
+"""Build & load standalone CUDA shared library for Helion F1/F2 kernels via ctypes.
 
 Compiling as a pure CUDA C++ shared library (no Python.h / pybind11 dependency)
 gives sub-second builds, exact ptxas -v spill logging, and minimal dispatch overhead.
@@ -7,7 +7,6 @@ gives sub-second builds, exact ptxas -v spill logging, and minimal dispatch over
 from __future__ import annotations
 
 import ctypes
-import os
 import re
 import subprocess
 from pathlib import Path
@@ -15,7 +14,7 @@ from typing import Any
 
 import torch
 
-from helion.packing import TIER_SPECS, Tier, Variant
+from helion.packing import MITOTIC_CHANNEL_BYTES, TIER_SPECS, Tier, Variant
 
 _VARIANT_IDS: dict[Variant, int] = {"s2": 0, "h3": 1, "real": 2}
 _CSRC_DIR = Path(__file__).resolve().parent / "csrc"
@@ -61,12 +60,25 @@ def _parse_ptxas_log(output: str) -> dict[str, Any]:
 
     v_map = {"0": "s2", "1": "h3", "2": "real"}
     for k in kernels:
-        m = re.search(r"ILi(\d+)ELi(\d+)ELi(\d+)ELb(\d+)ELi(\d+)ELi(\d+)E", k["symbol"])
-        if m:
-            k["n_spinors"] = int(m.group(1))
-            k["smem_bytes"] = int(m.group(5))
-            k["tier"] = "32k" if int(m.group(5)) == 32768 else "64k"
-            k["variant"] = v_map.get(m.group(6), m.group(6))
+        sym = k["symbol"]
+        if "helion_f2_mitotic_kernel" in sym:
+            k["family"] = "f2_mitotic"
+            k["tier"] = "48k_mitotic"
+            k["smem_bytes"] = 49152
+            k["n_spinors"] = 32
+            k["block_warps"] = 4
+            m = re.search(r"ILi(\d+)EE", sym)
+            if m:
+                k["variant"] = v_map.get(m.group(1), m.group(1))
+        else:
+            k["family"] = "f1"
+            m = re.search(r"ILi(\d+)ELi(\d+)ELi(\d+)ELb(\d+)ELi(\d+)ELi(\d+)ELi(\d+)E", sym)
+            if m:
+                k["n_spinors"] = int(m.group(1))
+                k["smem_bytes"] = int(m.group(5))
+                k["tier"] = "32k" if int(m.group(5)) == 32768 else "64k"
+                k["variant"] = v_map.get(m.group(6), m.group(6))
+                k["block_warps"] = int(m.group(7))
 
     return {
         "log_path": str(_PTXAS_LOG_PATH),
@@ -76,7 +88,7 @@ def _parse_ptxas_log(output: str) -> dict[str, Any]:
 
 
 def _build_so(force: bool = False) -> dict[str, Any]:
-    global _PTXAS_CACHE
+    global _PTXAS_CACHE, _LIB_CACHE
     _BUILD_DIR.mkdir(parents=True, exist_ok=True)
     need_build = (
         force
@@ -113,6 +125,7 @@ def _build_so(force: bool = False) -> dict[str, Any]:
     _PTXAS_LOG_PATH.write_text(combined + "\n", encoding="utf-8")
     if proc.returncode != 0:
         raise RuntimeError(f"nvcc build failed (rc={proc.returncode}):\n{combined}")
+    _LIB_CACHE = None
     parsed = _parse_ptxas_log(combined)
     parsed["returncode"] = 0
     _PTXAS_CACHE = parsed
@@ -140,6 +153,26 @@ def get_f1_extension() -> ctypes.CDLL:
         ctypes.c_void_p,  # stream
     ]
     lib.helion_f1_launch.restype = ctypes.c_int
+
+    lib.helion_f2_mitotic_launch.argtypes = [
+        ctypes.c_void_p,  # core_ptr
+        ctypes.c_void_p,  # bank_ptr
+        ctypes.c_int,     # channel_id
+        ctypes.c_void_p,  # x_ptr
+        ctypes.c_void_p,  # k_ptr
+        ctypes.c_float,   # mitosis_gain
+        ctypes.c_void_p,  # y_ptr
+        ctypes.c_void_p,  # steps_ptr
+        ctypes.c_void_p,  # v_ptr
+        ctypes.c_int,     # variant
+        ctypes.c_int,     # B
+        ctypes.c_int,     # K_max
+        ctypes.c_float,   # dt
+        ctypes.c_float,   # eps_halt
+        ctypes.c_void_p,  # stream
+    ]
+    lib.helion_f2_mitotic_launch.restype = ctypes.c_int
+
     lib.helion_cuda_error_string.argtypes = [ctypes.c_int]
     lib.helion_cuda_error_string.restype = ctypes.c_char_p
     _LIB_CACHE = lib
@@ -159,10 +192,7 @@ def f1_forward(
     dt: float = 0.25,
     eps_halt: float = 0.0,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Invoke the fused persistent-SMEM F1 kernel.
-
-    Returns (y_out [B, D_out], steps_used [B], v_final [B]).
-    """
+    """Invoke the fused persistent-SMEM F1 kernel."""
     spec = TIER_SPECS[tier]
     if not packed_weights.is_cuda or packed_weights.dtype != torch.uint8 or not packed_weights.is_contiguous():
         raise ValueError("packed_weights must be contiguous CUDA uint8 tensor")
@@ -197,4 +227,62 @@ def f1_forward(
         err = lib.helion_cuda_error_string(rc)
         msg = err.decode("utf-8", errors="replace") if err else f"code={rc}"
         raise RuntimeError(f"helion_f1_launch failed ({rc}): {msg}")
+    return y_out, steps_out, v_final
+
+
+def f2_mitotic_forward(
+    packed_core: torch.Tensor,
+    bank_u8: torch.Tensor,
+    channel_id: int,
+    x_in: torch.Tensor,
+    k_key: torch.Tensor | None = None,
+    variant: Variant = "s2",
+    k_max: int = 8,
+    dt: float = 0.25,
+    eps_halt: float = 0.0,
+    mitosis_gain: float = 1.0,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Invoke the fused 48 KiB (32 KiB Core + 16 KiB Active Mitotic Channel) F2 kernel."""
+    if not packed_core.is_cuda or packed_core.dtype != torch.uint8 or packed_core.numel() != 32768:
+        raise ValueError("packed_core must be contiguous CUDA uint8[32768]")
+    if not bank_u8.is_cuda or bank_u8.dtype != torch.uint8 or bank_u8.ndim != 2 or bank_u8.shape[1] != MITOTIC_CHANNEL_BYTES:
+        raise ValueError(f"bank_u8 must be CUDA uint8[C, {MITOTIC_CHANNEL_BYTES}]")
+    if not (0 <= channel_id < bank_u8.shape[0]):
+        raise IndexError(f"channel_id {channel_id} out of range [0, {bank_u8.shape[0]})")
+    if not x_in.is_cuda or x_in.dtype != torch.float32 or x_in.ndim != 2 or x_in.shape[1] != 64:
+        raise ValueError("x_in must be CUDA float32[B, 64]")
+
+    x_c = x_in.contiguous()
+    k_c = x_c if k_key is None else k_key.contiguous()
+    if k_c.shape != x_c.shape or k_c.dtype != torch.float32 or not k_c.is_cuda:
+        raise ValueError("k_key must match x_in shape/dtype/device")
+
+    b_sz = int(x_c.shape[0])
+    y_out = torch.empty((b_sz, 8), dtype=torch.float32, device=x_c.device)
+    steps_out = torch.empty((b_sz,), dtype=torch.int32, device=x_c.device)
+    v_final = torch.empty((b_sz,), dtype=torch.float32, device=x_c.device)
+
+    lib = get_f1_extension()
+    stream_ptr = torch.cuda.current_stream(x_c.device).cuda_stream
+    rc = lib.helion_f2_mitotic_launch(
+        ctypes.c_void_p(packed_core.data_ptr()),
+        ctypes.c_void_p(bank_u8.data_ptr()),
+        int(channel_id),
+        ctypes.c_void_p(x_c.data_ptr()),
+        ctypes.c_void_p(k_c.data_ptr()),
+        float(mitosis_gain),
+        ctypes.c_void_p(y_out.data_ptr()),
+        ctypes.c_void_p(steps_out.data_ptr()),
+        ctypes.c_void_p(v_final.data_ptr()),
+        _VARIANT_IDS[variant],
+        b_sz,
+        int(k_max),
+        float(dt),
+        float(eps_halt),
+        ctypes.c_void_p(stream_ptr),
+    )
+    if rc != 0:
+        err = lib.helion_cuda_error_string(rc)
+        msg = err.decode("utf-8", errors="replace") if err else f"code={rc}"
+        raise RuntimeError(f"helion_f2_mitotic_launch failed ({rc}): {msg}")
     return y_out, steps_out, v_final

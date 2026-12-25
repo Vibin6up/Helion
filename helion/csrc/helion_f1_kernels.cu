@@ -8,14 +8,16 @@
 namespace {
 
 constexpr int kWarpSize = 32;
-constexpr int kBlockWarps = 4;
-constexpr int kBlockThreads = kWarpSize * kBlockWarps;  // 128
 constexpr int kNumSMs3090 = 82;
 
 // Variant IDs
 constexpr int kVariantS2 = 0;    // Cayley-LLG Zero-RMSNorm (S^2)
 constexpr int kVariantH3 = 1;    // Poincare Ball Zero-RMSNorm (H^3)
 constexpr int kVariantReal = 2;  // Real-Vector Looped Residual + RMSNorm (control)
+
+constexpr int kMitoticCoreBytes = 32768;
+constexpr int kMitoticChanBytes = 16384;
+constexpr int kMitoticTotalSmem = kMitoticCoreBytes + kMitoticChanBytes;  // 49,152 B (48 KiB)
 
 __device__ __forceinline__ float warp_reduce_sum(float val) {
     #pragma unroll
@@ -41,7 +43,7 @@ __device__ __forceinline__ void cp_async_commit_and_wait() {
 #endif
 }
 
-__device__ __forceinline__ void load_weights_to_smem_async(
+__device__ __forceinline__ void load_bytes_to_smem_async(
     uint8_t* __restrict__ smem,
     const uint8_t* __restrict__ gmem,
     int total_bytes
@@ -52,8 +54,6 @@ __device__ __forceinline__ void load_weights_to_smem_async(
     for (int i = threadIdx.x; i < n_vec; i += blockDim.x) {
         cp_async_16b(s4 + i, g4 + i);
     }
-    cp_async_commit_and_wait();
-    __syncthreads();
 }
 
 __device__ __forceinline__ void s2_cayley_update(
@@ -173,8 +173,8 @@ __device__ __forceinline__ float silu_f32(float v) {
     return v / (1.0f + __expf(-v));
 }
 
-template <int N_S, int D_IN, int D_OUT, bool HAS_BIAS, int SMEM_BYTES, int VARIANT>
-__global__ __launch_bounds__(kBlockThreads) void helion_f1_persistent_kernel(
+template <int N_S, int D_IN, int D_OUT, bool HAS_BIAS, int SMEM_BYTES, int VARIANT, int BLOCK_WARPS>
+__global__ __launch_bounds__(BLOCK_WARPS * kWarpSize) void helion_f1_persistent_kernel(
     const uint8_t* __restrict__ packed_weights,
     const float* __restrict__ x_in,   // [B, D_IN]
     float* __restrict__ y_out,        // [B, D_OUT]
@@ -186,7 +186,9 @@ __global__ __launch_bounds__(kBlockThreads) void helion_f1_persistent_kernel(
     float eps_halt
 ) {
     extern __shared__ uint8_t smem[];
-    load_weights_to_smem_async(smem, packed_weights, SMEM_BYTES);
+    load_bytes_to_smem_async(smem, packed_weights, SMEM_BYTES);
+    cp_async_commit_and_wait();
+    __syncthreads();
 
     constexpr int D_STATE = 3 * N_S;
     const __half* smem_h = reinterpret_cast<const __half*>(smem);
@@ -201,10 +203,9 @@ __global__ __launch_bounds__(kBlockThreads) void helion_f1_persistent_kernel(
 
     const int lane = threadIdx.x & 31;
     const int warp_in_block = threadIdx.x >> 5;
-    const int global_warp = blockIdx.x * kBlockWarps + warp_in_block;
-    const int warp_stride = gridDim.x * kBlockWarps;
+    const int global_warp = blockIdx.x * BLOCK_WARPS + warp_in_block;
+    const int warp_stride = gridDim.x * BLOCK_WARPS;
 
-    // Preload per-spinor parameters into registers once per persistent warp
     const float b0x = __half2float(b_core[0 * N_S + lane]);
     const float b0y = __half2float(b_core[1 * N_S + lane]);
     const float b0z = __half2float(b_core[2 * N_S + lane]);
@@ -234,11 +235,9 @@ __global__ __launch_bounds__(kBlockThreads) void helion_f1_persistent_kernel(
 
     for (int b = global_warp; b < B; b += warp_stride) {
         const float* x_row = x_in + static_cast<int64_t>(b) * D_IN;
-        // Load D_IN=64 input floats once into warp registers (2 per lane)
         const float xin0 = (lane < D_IN) ? x_row[lane] : 0.0f;
         const float xin1 = (lane + 32 < D_IN) ? x_row[lane + 32] : 0.0f;
 
-        // Compute u_drive = W_in @ x_in[b] purely from SMEM
         float u0x = 0.0f, u0y = 0.0f, u0z = 0.0f;
         float u1x = 0.0f, u1y = 0.0f, u1z = 0.0f;
 
@@ -273,16 +272,12 @@ __global__ __launch_bounds__(kBlockThreads) void helion_f1_persistent_kernel(
             }
         }
 
-        // Canonical initial state in registers (zero sqrt / zero rsqrt)
         float s0x = 0.0f, s0y = 0.0f, s0z = (VARIANT == kVariantS2) ? 1.0f : 0.0f;
         float s1x = 0.0f, s1y = 0.0f, s1z = (VARIANT == kVariantS2) ? 1.0f : 0.0f;
-
         int steps_used = K_max;
         float v_final = 0.0f;
 
-        // K-step persistent inner loop (zero SMEM writes, zero __syncthreads, zero L2/DRAM reads)
         for (int k = 0; k < K_max; ++k) {
-            // For real-vector control: compute RMSNorm across warp BEFORE matvec
             float src0x = s0x, src0y = s0y, src0z = s0z;
             float src1x = s1x, src1y = s1y, src1z = s1z;
             if constexpr (VARIANT == kVariantReal) {
@@ -318,7 +313,6 @@ __global__ __launch_bounds__(kBlockThreads) void helion_f1_persistent_kernel(
                 }
             }
 
-            // Matrix-vector product W_core @ src (low 32 spinors)
             #pragma unroll 4
             for (int src = 0; src < 32; ++src) {
                 float vx = __shfl_sync(0xffffffff, src0x, src);
@@ -351,7 +345,6 @@ __global__ __launch_bounds__(kBlockThreads) void helion_f1_persistent_kernel(
                 }
             }
 
-            // High spinors (32..N_S-1)
             if constexpr (N_S > 32) {
                 #pragma unroll 4
                 for (int s_lo = 0; s_lo < (N_S - 32); ++s_lo) {
@@ -429,7 +422,6 @@ __global__ __launch_bounds__(kBlockThreads) void helion_f1_persistent_kernel(
             }
         }
 
-        // Readout from registers + SMEM W_out
         float* y_row = y_out + static_cast<int64_t>(b) * D_OUT;
         #pragma unroll
         for (int o = 0; o < D_OUT; ++o) {
@@ -459,7 +451,189 @@ __global__ __launch_bounds__(kBlockThreads) void helion_f1_persistent_kernel(
     }
 }
 
-template <int N_S, int D_IN, int D_OUT, bool HAS_BIAS, int SMEM_BYTES, int VARIANT>
+// F2 Fused Mitotic Kernel: 32 KiB Core + 16 KiB Active Mitotic Channel = 48 KiB SMEM
+template <int VARIANT>
+__global__ __launch_bounds__(128) void helion_f2_mitotic_kernel(
+    const uint8_t* __restrict__ packed_core,  // [32768]
+    const uint8_t* __restrict__ bank_ptr,     // [C * 16384] (L2-resident)
+    int channel_id,
+    const float* __restrict__ x_in,           // [B, 64]
+    const float* __restrict__ k_key,          // [B, 64]
+    float mitosis_gain,
+    float* __restrict__ y_out,                // [B, 8]
+    int32_t* __restrict__ steps_out,          // [B]
+    float* __restrict__ v_final_out,          // [B]
+    int B,
+    int K_max,
+    float dt,
+    float eps_halt
+) {
+    constexpr int N_S = 32;
+    constexpr int D_IN = 64;
+    constexpr int D_OUT = 8;
+    constexpr int D_STATE = 96;
+    constexpr int BLOCK_WARPS = 4;
+
+    extern __shared__ uint8_t smem[];
+    // Async load BOTH core (32 KiB) and active mitotic channel (16 KiB) ONCE at CTA entry
+    load_bytes_to_smem_async(smem, packed_core, kMitoticCoreBytes);
+    const uint8_t* ch_ptr = bank_ptr + static_cast<int64_t>(channel_id) * kMitoticChanBytes;
+    load_bytes_to_smem_async(smem + kMitoticCoreBytes, ch_ptr, kMitoticChanBytes);
+    cp_async_commit_and_wait();
+    __syncthreads();
+
+    const __half* smem_h = reinterpret_cast<const __half*>(smem);
+    const __half* w_core = smem_h;
+    const __half* w_in   = w_core + (D_STATE * 3 * N_S);
+    const __half* w_out  = w_in + (D_IN * 3 * N_S);
+    const __half* b_core = w_out + (D_OUT * 3 * N_S);
+    const __half* p1_ptr = b_core + (3 * N_S);
+    const __half* p2_ptr = p1_ptr + (3 * N_S);
+    const __half* p3_ptr = p2_ptr + N_S;
+
+    // Active 16 KiB mitotic channel pointers in SMEM
+    const __half* m_field = reinterpret_cast<const __half*>(smem + kMitoticCoreBytes);  // [64, 3, 32]
+    const __half* m_assoc = m_field + (64 * 3 * 32);                                    // [64, 8]
+
+    const int lane = threadIdx.x & 31;
+    const int warp_in_block = threadIdx.x >> 5;
+    const int global_warp = blockIdx.x * BLOCK_WARPS + warp_in_block;
+    const int warp_stride = gridDim.x * BLOCK_WARPS;
+
+    const float b0x = __half2float(b_core[0 * N_S + lane]);
+    const float b0y = __half2float(b_core[1 * N_S + lane]);
+    const float b0z = __half2float(b_core[2 * N_S + lane]);
+    const float p10x = __half2float(p1_ptr[0 * N_S + lane]);
+    const float p10y = __half2float(p1_ptr[1 * N_S + lane]);
+    const float p10z = __half2float(p1_ptr[2 * N_S + lane]);
+    const float p20 = __half2float(p2_ptr[lane]);
+    const float p30 = __half2float(p3_ptr[lane]);
+
+    for (int b = global_warp; b < B; b += warp_stride) {
+        const float* x_row = x_in + static_cast<int64_t>(b) * D_IN;
+        const float* k_row = k_key + static_cast<int64_t>(b) * D_IN;
+        const float xin0 = x_row[lane];
+        const float xin1 = x_row[lane + 32];
+        const float kk0 = k_row[lane];
+        const float kk1 = k_row[lane + 32];
+
+        // Compute u_drive = W_in @ x_in[b] AND b_mitosis = gain * (M_field @ k_key[b]) once from SMEM
+        float u0x = 0.0f, u0y = 0.0f, u0z = 0.0f;
+        float bm_x = 0.0f, bm_y = 0.0f, bm_z = 0.0f;
+
+        #pragma unroll 4
+        for (int j = 0; j < 32; ++j) {
+            float xv = __shfl_sync(0xffffffff, xin0, j);
+            float kv = __shfl_sync(0xffffffff, kk0, j);
+            const __half* wr = w_in + j * (3 * N_S);
+            const __half* mr = m_field + j * (3 * N_S);
+            u0x = fmaf(xv, __half2float(wr[0 * N_S + lane]), u0x);
+            u0y = fmaf(xv, __half2float(wr[1 * N_S + lane]), u0y);
+            u0z = fmaf(xv, __half2float(wr[2 * N_S + lane]), u0z);
+            bm_x = fmaf(kv, __half2float(mr[0 * N_S + lane]), bm_x);
+            bm_y = fmaf(kv, __half2float(mr[1 * N_S + lane]), bm_y);
+            bm_z = fmaf(kv, __half2float(mr[2 * N_S + lane]), bm_z);
+        }
+        #pragma unroll 4
+        for (int j = 0; j < 32; ++j) {
+            float xv = __shfl_sync(0xffffffff, xin1, j);
+            float kv = __shfl_sync(0xffffffff, kk1, j);
+            const __half* wr = w_in + (j + 32) * (3 * N_S);
+            const __half* mr = m_field + (j + 32) * (3 * N_S);
+            u0x = fmaf(xv, __half2float(wr[0 * N_S + lane]), u0x);
+            u0y = fmaf(xv, __half2float(wr[1 * N_S + lane]), u0y);
+            u0z = fmaf(xv, __half2float(wr[2 * N_S + lane]), u0z);
+            bm_x = fmaf(kv, __half2float(mr[0 * N_S + lane]), bm_x);
+            bm_y = fmaf(kv, __half2float(mr[1 * N_S + lane]), bm_y);
+            bm_z = fmaf(kv, __half2float(mr[2 * N_S + lane]), bm_z);
+        }
+
+        // Fold b_core + drive + mitotic field bias into registers before inner loop
+        const float bias_x = b0x + ((VARIANT == kVariantReal) ? (u0x * p30) : u0x) + mitosis_gain * bm_x;
+        const float bias_y = b0y + ((VARIANT == kVariantReal) ? (u0y * p30) : u0y) + mitosis_gain * bm_y;
+        const float bias_z = b0z + ((VARIANT == kVariantReal) ? (u0z * p30) : u0z) + mitosis_gain * bm_z;
+
+        float s0x = 0.0f, s0y = 0.0f, s0z = (VARIANT == kVariantS2) ? 1.0f : 0.0f;
+        int steps_used = K_max;
+        float v_final = 0.0f;
+
+        // K-step persistent inner loop (zero L2/DRAM reads!)
+        for (int k = 0; k < K_max; ++k) {
+            float src0x = s0x, src0y = s0y, src0z = s0z;
+            if constexpr (VARIANT == kVariantReal) {
+                float sq_sum = warp_reduce_sum(s0x * s0x + s0y * s0y + s0z * s0z);
+                float inv_rms = rsqrtf(sq_sum * (1.0f / static_cast<float>(D_STATE)) + 1e-5f);
+                src0x = s0x * inv_rms * p10x;
+                src0y = s0y * inv_rms * p10y;
+                src0z = s0z * inv_rms * p10z;
+            }
+
+            float h0x = bias_x, h0y = bias_y, h0z = bias_z;
+            #pragma unroll 4
+            for (int src = 0; src < 32; ++src) {
+                float vx = __shfl_sync(0xffffffff, src0x, src);
+                float vy = __shfl_sync(0xffffffff, src0y, src);
+                float vz = __shfl_sync(0xffffffff, src0z, src);
+                const __half* wr0 = w_core + (src * 3 + 0) * (3 * N_S);
+                const __half* wr1 = wr0 + (3 * N_S);
+                const __half* wr2 = wr1 + (3 * N_S);
+                h0x = fmaf(vx, __half2float(wr0[0 * N_S + lane]), h0x);
+                h0y = fmaf(vx, __half2float(wr0[1 * N_S + lane]), h0y);
+                h0z = fmaf(vx, __half2float(wr0[2 * N_S + lane]), h0z);
+                h0x = fmaf(vy, __half2float(wr1[0 * N_S + lane]), h0x);
+                h0y = fmaf(vy, __half2float(wr1[1 * N_S + lane]), h0y);
+                h0z = fmaf(vy, __half2float(wr1[2 * N_S + lane]), h0z);
+                h0x = fmaf(vz, __half2float(wr2[0 * N_S + lane]), h0x);
+                h0y = fmaf(vz, __half2float(wr2[1 * N_S + lane]), h0y);
+                h0z = fmaf(vz, __half2float(wr2[2 * N_S + lane]), h0z);
+            }
+
+            float v_lane = 0.0f;
+            if constexpr (VARIANT == kVariantS2) {
+                s2_cayley_update(s0x, s0y, s0z, h0x, h0y, h0z, p10x, p10y, p10z, p20, p30, dt, v_lane);
+            } else if constexpr (VARIANT == kVariantH3) {
+                h3_poincare_update(s0x, s0y, s0z, h0x, h0y, h0z, p10x, p10y, p10z, p20, p30, dt, v_lane);
+            } else {
+                float dx0 = p20 * silu_f32(h0x);
+                float dy0 = p20 * silu_f32(h0y);
+                float dz0 = p20 * silu_f32(h0z);
+                s0x += dx0;
+                s0y += dy0;
+                s0z += dz0;
+                v_lane += dx0 * dx0 + dy0 * dy0 + dz0 * dz0;
+            }
+
+            float v_k = warp_reduce_sum(v_lane);
+            v_final = v_k;
+            if (eps_halt > 0.0f && k >= 1 && v_k < eps_halt) {
+                steps_used = k + 1;
+                break;
+            }
+        }
+
+        // Readout = core readout + mitosis_gain * (k_key @ M_assoc)
+        float* y_row = y_out + static_cast<int64_t>(b) * D_OUT;
+        #pragma unroll
+        for (int o = 0; o < D_OUT; ++o) {
+            const __half* wo = w_out + o * (3 * N_S);
+            float acc = s0x * __half2float(wo[0 * N_S + lane])
+                      + s0y * __half2float(wo[1 * N_S + lane])
+                      + s0z * __half2float(wo[2 * N_S + lane]);
+            float r_mit = kk0 * __half2float(m_assoc[lane * D_OUT + o])
+                        + kk1 * __half2float(m_assoc[(lane + 32) * D_OUT + o]);
+            float out_val = warp_reduce_sum(acc + mitosis_gain * r_mit);
+            if (lane == 0) {
+                y_row[o] = out_val;
+            }
+        }
+        if (lane == 0) {
+            steps_out[b] = steps_used;
+            v_final_out[b] = v_final;
+        }
+    }
+}
+
+template <int N_S, int D_IN, int D_OUT, bool HAS_BIAS, int SMEM_BYTES, int VARIANT, int BLOCK_WARPS>
 int launch_one(
     const uint8_t* packed_ptr,
     const float* x_ptr,
@@ -473,7 +647,7 @@ int launch_one(
     cudaStream_t stream
 ) {
     static bool attr_set = false;
-    auto kernel = helion_f1_persistent_kernel<N_S, D_IN, D_OUT, HAS_BIAS, SMEM_BYTES, VARIANT>;
+    auto kernel = helion_f1_persistent_kernel<N_S, D_IN, D_OUT, HAS_BIAS, SMEM_BYTES, VARIANT, BLOCK_WARPS>;
     if constexpr (SMEM_BYTES > 49152) {
         if (!attr_set) {
             cudaError_t err = cudaFuncSetAttribute(
@@ -485,12 +659,52 @@ int launch_one(
             attr_set = true;
         }
     }
-    const int needed_blocks = (B + kBlockWarps - 1) / kBlockWarps;
-    // On SM_86 (128 KiB L1/SMEM per SM): 32 KiB allows >=2 CTAs/SM, 64 KiB targets 1 CTA/SM
+    const int needed_blocks = (B + BLOCK_WARPS - 1) / BLOCK_WARPS;
     const int max_persistent = (SMEM_BYTES > 49152) ? kNumSMs3090 : (kNumSMs3090 * 2);
     const int grid = std::max(1, std::min(needed_blocks, max_persistent));
-    kernel<<<grid, kBlockThreads, SMEM_BYTES, stream>>>(
+    kernel<<<grid, BLOCK_WARPS * kWarpSize, SMEM_BYTES, stream>>>(
         packed_ptr, x_ptr, y_ptr, steps_ptr, v_ptr, B, K_max, dt, eps_halt
+    );
+    return static_cast<int>(cudaGetLastError());
+}
+
+template <int VARIANT>
+int launch_mitotic_one(
+    const uint8_t* core_ptr,
+    const uint8_t* bank_ptr,
+    int channel_id,
+    const float* x_ptr,
+    const float* k_ptr,
+    float mitosis_gain,
+    float* y_ptr,
+    int32_t* steps_ptr,
+    float* v_ptr,
+    int B,
+    int K_max,
+    float dt,
+    float eps_halt,
+    cudaStream_t stream
+) {
+    constexpr int BLOCK_WARPS = 4;
+    const int needed_blocks = (B + BLOCK_WARPS - 1) / BLOCK_WARPS;
+    // 48 KiB SMEM on SM_86 (100 KiB opt-in max): default 1 CTA/SM (2 CTAs/SM opt-in).
+    static bool attr_set = false;
+    auto kernel = helion_f2_mitotic_kernel<VARIANT>;
+    if (!attr_set) {
+        cudaError_t err = cudaFuncSetAttribute(
+            kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, kMitoticTotalSmem
+        );
+        if (err != cudaSuccess) {
+            return static_cast<int>(err);
+        }
+        attr_set = true;
+    }
+    // 2 CTAs/SM x 4 warps = 8 warps/SM (96 KiB SMEM total <= 100 KiB SM_86 limit!)
+    const int max_persistent = kNumSMs3090 * 2;
+    const int grid = std::max(1, std::min(needed_blocks, max_persistent));
+    kernel<<<grid, BLOCK_WARPS * kWarpSize, kMitoticTotalSmem, stream>>>(
+        core_ptr, bank_ptr, channel_id, x_ptr, k_ptr, mitosis_gain,
+        y_ptr, steps_ptr, v_ptr, B, K_max, dt, eps_halt
     );
     return static_cast<int>(cudaGetLastError());
 }
@@ -518,27 +732,61 @@ extern "C" int helion_f1_launch(
     if (tier_bytes == 32768) {
         switch (variant) {
             case kVariantS2:
-                return launch_one<32, 64, 8, false, 32768, kVariantS2>(packed_ptr, x_ptr, y_ptr, steps_ptr, v_ptr, B, K_max, dt, eps_halt, stream);
+                return launch_one<32, 64, 8, false, 32768, kVariantS2, 4>(packed_ptr, x_ptr, y_ptr, steps_ptr, v_ptr, B, K_max, dt, eps_halt, stream);
             case kVariantH3:
-                return launch_one<32, 64, 8, false, 32768, kVariantH3>(packed_ptr, x_ptr, y_ptr, steps_ptr, v_ptr, B, K_max, dt, eps_halt, stream);
+                return launch_one<32, 64, 8, false, 32768, kVariantH3, 4>(packed_ptr, x_ptr, y_ptr, steps_ptr, v_ptr, B, K_max, dt, eps_halt, stream);
             case kVariantReal:
-                return launch_one<32, 64, 8, false, 32768, kVariantReal>(packed_ptr, x_ptr, y_ptr, steps_ptr, v_ptr, B, K_max, dt, eps_halt, stream);
+                return launch_one<32, 64, 8, false, 32768, kVariantReal, 4>(packed_ptr, x_ptr, y_ptr, steps_ptr, v_ptr, B, K_max, dt, eps_halt, stream);
             default:
                 return -1;
         }
     } else if (tier_bytes == 65536) {
+        // Upgraded F1-v2: 8 warps/CTA (256 threads) at 1 CTA/SM -> matches 32k's 8 warps/SM!
         switch (variant) {
             case kVariantS2:
-                return launch_one<48, 64, 16, true, 65536, kVariantS2>(packed_ptr, x_ptr, y_ptr, steps_ptr, v_ptr, B, K_max, dt, eps_halt, stream);
+                return launch_one<48, 64, 16, true, 65536, kVariantS2, 8>(packed_ptr, x_ptr, y_ptr, steps_ptr, v_ptr, B, K_max, dt, eps_halt, stream);
             case kVariantH3:
-                return launch_one<48, 64, 16, true, 65536, kVariantH3>(packed_ptr, x_ptr, y_ptr, steps_ptr, v_ptr, B, K_max, dt, eps_halt, stream);
+                return launch_one<48, 64, 16, true, 65536, kVariantH3, 8>(packed_ptr, x_ptr, y_ptr, steps_ptr, v_ptr, B, K_max, dt, eps_halt, stream);
             case kVariantReal:
-                return launch_one<48, 64, 16, true, 65536, kVariantReal>(packed_ptr, x_ptr, y_ptr, steps_ptr, v_ptr, B, K_max, dt, eps_halt, stream);
+                return launch_one<48, 64, 16, true, 65536, kVariantReal, 8>(packed_ptr, x_ptr, y_ptr, steps_ptr, v_ptr, B, K_max, dt, eps_halt, stream);
             default:
                 return -2;
         }
     }
     return -3;
+}
+
+extern "C" int helion_f2_mitotic_launch(
+    const uint8_t* core_ptr,
+    const uint8_t* bank_ptr,
+    int channel_id,
+    const float* x_ptr,
+    const float* k_ptr,
+    float mitosis_gain,
+    float* y_ptr,
+    int32_t* steps_ptr,
+    float* v_ptr,
+    int variant,
+    int B,
+    int K_max,
+    float dt,
+    float eps_halt,
+    void* stream_ptr
+) {
+    if (B <= 0) {
+        return 0;
+    }
+    cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
+    switch (variant) {
+        case kVariantS2:
+            return launch_mitotic_one<kVariantS2>(core_ptr, bank_ptr, channel_id, x_ptr, k_ptr, mitosis_gain, y_ptr, steps_ptr, v_ptr, B, K_max, dt, eps_halt, stream);
+        case kVariantH3:
+            return launch_mitotic_one<kVariantH3>(core_ptr, bank_ptr, channel_id, x_ptr, k_ptr, mitosis_gain, y_ptr, steps_ptr, v_ptr, B, K_max, dt, eps_halt, stream);
+        case kVariantReal:
+            return launch_mitotic_one<kVariantReal>(core_ptr, bank_ptr, channel_id, x_ptr, k_ptr, mitosis_gain, y_ptr, steps_ptr, v_ptr, B, K_max, dt, eps_halt, stream);
+        default:
+            return -1;
+    }
 }
 
 extern "C" const char* helion_cuda_error_string(int code) {

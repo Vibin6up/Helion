@@ -95,6 +95,10 @@ class HelionF1Module(nn.Module):
         k_max: int = 8,
         quantize_fp16: bool = False,
         return_state: bool = False,
+        return_trajectory: bool = False,
+        b_mitosis: torch.Tensor | None = None,
+        r_mitosis: torch.Tensor | None = None,
+        init_state_delta: torch.Tensor | None = None,
     ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Differentiable fp32 forward pass matching the CUDA kernel equations."""
         w_core, w_in, w_out, b_core, p1, p2, p3, out_bias = self._effective_params(quantize_fp16)
@@ -113,9 +117,12 @@ class HelionF1Module(nn.Module):
         s = torch.zeros((b_sz, n_s, 3), dtype=x_in.dtype, device=x_in.device)
         if self.variant == "s2":
             s[..., 2] = 1.0
+        if init_state_delta is not None:
+            s = s + init_state_delta
 
         w_core_2d = w_core.reshape(d_s, 3 * n_s)
         v_final = torch.zeros((b_sz,), dtype=x_in.dtype, device=x_in.device)
+        traj: list[torch.Tensor] | None = [] if return_trajectory else None
 
         for _ in range(k_max):
             if self.variant == "real":
@@ -124,11 +131,15 @@ class HelionF1Module(nn.Module):
                 src = s * inv_rms * p1_t
                 h = (src.reshape(b_sz, d_s) @ w_core_2d).view(b_sz, 3, n_s).transpose(1, 2)
                 h = h + b_c + u * p3_t
+                if b_mitosis is not None:
+                    h = h + b_mitosis
                 delta = p2_t * F.silu(h)
                 s_next = s + delta
             else:
                 h = (s.reshape(b_sz, d_s) @ w_core_2d).view(b_sz, 3, n_s).transpose(1, 2)
                 h = h + b_c + u
+                if b_mitosis is not None:
+                    h = h + b_mitosis
                 if self.variant == "s2":
                     h = h + p1_t
                     sxh = torch.linalg.cross(s, h, dim=-1)
@@ -161,16 +172,51 @@ class HelionF1Module(nn.Module):
             diff = s_next - s
             v_final = (diff * diff).sum(dim=(1, 2))
             s = s_next
+            if traj is not None:
+                traj.append(s)
 
         # Readout: W_out [D_out, 3, N_s] -> [D_out, N_s, 3]
         w_out_t = w_out.transpose(1, 2).reshape(d_out, d_s)
         y_out = s.reshape(b_sz, d_s) @ w_out_t.T
         if out_bias is not None:
             y_out = y_out + out_bias.unsqueeze(0)
+        if r_mitosis is not None:
+            y_out = y_out + r_mitosis
 
+        if return_trajectory:
+            assert traj is not None
+            return y_out, torch.stack(traj, dim=1), v_final
         if return_state:
             return y_out, s, v_final
         return y_out
+
+    def forward_mitotic_ref(
+        self,
+        x_in: torch.Tensor,
+        m_field: torch.Tensor,
+        m_assoc: torch.Tensor,
+        k_key: torch.Tensor | None = None,
+        k_max: int = 8,
+        mitosis_gain: float = 1.0,
+        quantize_fp16: bool = False,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Reference matching helion_f2_mitotic_kernel (32k tier)."""
+        assert self.tier == "32k"
+        k_eff = x_in if k_key is None else k_key
+        mf = _round_fp16(m_field) if quantize_fp16 else m_field
+        ma = _round_fp16(m_assoc) if quantize_fp16 else m_assoc
+        b_sz = x_in.shape[0]
+        b_mit = mitosis_gain * (k_eff @ mf.reshape(64, 96)).view(b_sz, 3, 32).transpose(1, 2)
+        r_mit = mitosis_gain * (k_eff @ ma)
+        y_out, _, v_final = self.forward_ref(
+            x_in,
+            k_max=k_max,
+            quantize_fp16=quantize_fp16,
+            return_state=True,
+            b_mitosis=b_mit,
+            r_mitosis=r_mit,
+        )
+        return y_out, v_final
 
     def forward(self, x_in: torch.Tensor, k_max: int = 8) -> torch.Tensor:
         return self.forward_ref(x_in, k_max=k_max, quantize_fp16=False, return_state=False)

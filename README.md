@@ -2,44 +2,63 @@
 
 **Fused SMEM-Resident Looped Spinor Core & Solis Mitotic Growth** (targeting NVIDIA RTX 3090 / `SM_86`).
 
-Helion pins a tiny (`32 KiB` or `64 KiB`) Zero-RMSNorm looped spinor core in L1/Shared Memory so `K` reasoning iterations execute purely in registers without L2 or GDDR6X round-trips during the inner loop. Companion horizontal growth (`Solis AutoMitosis` L2 bank) attaches in Milestone 2 (`F2`).
+Helion pins a tiny (`32 KiB` or `64 KiB`) Zero-RMSNorm looped spinor core in L1/Shared Memory so `K` reasoning iterations execute purely in registers without L2 or GDDR6X round-trips during the inner loop. Companion horizontal growth uses an L2-resident **Solis `AutoMitosis` bank** (`1 → 256 × 16 KiB = 4.0 MiB`), paging only the active `16 KiB` channel into SMEM once per episode/query (`48 KiB` total SMEM).
 
-## Architecture (`F1` Kernel Pair)
+## Kernels (All 9/9 Zero-Spill on `SM_86`)
 
-All three variants share identical packed byte budgets (`32,768 B` or `65,536 B`, `fp16` weights, `fp32` inner-loop accumulation):
+- **`helion_f1_persistent_kernel` (`32k`: 4 warps × 2 CTAs/SM; `64k`: 8 warps × 1 CTA/SM):**
+  - `s2` (Cayley-LLG, Zero-RMSNorm), `h3` (Poincaré Ball, Zero-RMSNorm), `real` (Looped Residual + SiLU + `RMSNorm` control).
+  - Exact byte budgets (`32,768 B` and `65,536 B`), `cp.async.cg.shared.global` load, register-level `__shfl_xor_sync` adaptive halting.
+  - `ptxas`: `0` spill stores, `0` spill loads, `0` stack bytes (`32k`: `47–48` regs, `64k`: `64` regs).
+- **`helion_f2_mitotic_kernel` (`48k_mitotic`: `32 KiB` core + `16 KiB` active L2 channel, 4 warps × 2 CTAs/SM):**
+  - Single-pass `cp.async` staging of core + active channel into `49,152 B` SMEM; `48` regs, `0` spills.
 
-- **`s2` (Cayley-LLG, Zero-RMSNorm):** Exact unit-sphere `S²` Cayley step (`zero sqrt`, `zero rsqrt`).
-- **`h3` (Poincaré Ball, Zero-RMSNorm):** Bounded tangent update + gyrovector Möbius addition + `SO(3)` Cayley rotation (`zero sqrt`, `zero rsqrt`).
-- **`real` (Control):** Equally fused persistent-SMEM Real-Vector Looped Residual + SiLU + `RMSNorm`.
+## Falsification Results (`F1`–`F3`, 3 Seeds Each on RTX 3090)
 
-Every kernel includes register-level adaptive halting (`__shfl_xor_sync` squared velocity `v_k < eps_halt`).
+| Suite | Metric / Comparison | Result | Status |
+| :--- | :--- | :--- | :--- |
+| **`F1-v2` Speed & Energy** (`64k`, `K=16`) | `s2` / `h3` vs fused `real` control (equal `65,536 B`) | `s2`: `4.23M/s` (**`1.31×`**, `-22.3%` µJ/ev); `h3`: `3.87M/s` (**`1.20×`**, `-18.4%` µJ/ev); `real`: `3.22M/s` | **PASS** |
+| **`F1-v2` Task Quality** (`64k`, `K=8`, `2k` steps) | Graph reachability (acc) / `6×6` Othello (MSE) / `S_5` (acc) | Graph: **`h3` `94.54%`** > `real` `94.20%`; Othello: **`h3` `0.0358`** (`-8.0%` vs `real` `0.0389`, `32k h3` `0.0321`); `S_5`: `real` `66.79%` > `s2` `65.86%` > `h3` `64.76%` | **MIXED** (`h3` wins 2/3 + speed/joules) |
+| **`F2-2A` L2 Scaling** (`1 → 64 → 256 × 16 KiB`) | Inner-loop throughput vs `C=1` (`<= 10%` target) | `C=1`: `19.06M/s`; `C=64`: `19.05M/s` (`+0.03%`); `C=256` (`4 MiB`): **`18.97M/s` (`+0.44%`)** | **PASS** |
+| **`F2-2B` Continual Worlds** (`256` domains) | Routing / Recall / Cold `0o600` restart / Rectification vs `R3` & `R5` | **`100.00%`** top-1 / **`100.00%`** recall / **`100.00%`** post-restart; oblique rectify `fp64` drift **`5.55e-16`**; `R3` additive `19.51%`; `R5` replay `dom0` `6.25%`; sleep rollback diff **`0.0`** (`683 ms`) | **PASS** |
+| **`F2-2C` Perturbation Anisotropy** ([`arXiv:2612.10343`](https://arxiv.org/abs/2612.10343)) | `Δ_tangent / Δ_ortho` post-training (`>= 5×` target) | `h3`: **`1.23× → 2.50×`**; `s2`: `1.21× → 1.16×`; `real`: `1.26× → 0.98×` (`τ_⊥` non-decaying) | **PARTIAL** (`h3` strongest, below `5×`) |
+| **`F3-A` Equal-Wall-Clock & Joule** (`64 KiB h3` vs `18.97M` `fp16` Transformer) | Throughput / Energy / `6×6` Othello H2H (`60` games) / vs Negamax-2 (`30` games) | **`157.9×` faster** (`B=2048`), **`215.0×` energy efficiency** (`33.0` vs `7,952.7` µJ/ev seed 42); H2H **`47W / 1D / 12L` (`79.2%`)**; vs NM-2: Helion **`14/30`**, Dense `8/30` | **PASS** |
+| **`F3-B` Unseen-Rule Adaptation** (`50 ms` wall-clock) | New-rule acc / Original anchor retention | Helion `AutoMitosis` (**`0.70 ms`**): **`97.9%`** / **`100.0%`**; Dense-19M (`10` steps): `38.5%` / `52.1% → 27.1%` | **PASS** |
 
-## Reproducing Milestone 1 (`F1`)
+*Static MSE note (`F3-A`):* `Dense-19M` (`36.2 MiB`) achieved `0.0302` MSE vs `Helion-64k(h3)` (`64 KiB`, `579×` smaller) `0.0335` MSE (with Helion edging sign accuracy `88.6–89.4%` vs `87.7–88.7%`).
+
+## Reproducing
 
 ```bash
 export CUDA_HOME=/usr/local/cuda
 export PATH=/usr/local/cuda/bin:$PATH
 
-# 1. Hardware baseline
-python3 -m helion.telemetry
+# Unit, parity, manifold, nullspace, atomic 0o600, and anisotropy tests (11/11)
+PYTHONPATH=. python3 -m unittest discover -s tests -v
 
-# 2. Verify parity, manifold invariants, adaptive halting, and 0-spill ptxas
-python3 -m unittest tests/test_f1_kernels.py -v
+# F1-v2 residency & NVML joule benchmark
+PYTHONPATH=. python3 benchmarks/f1_residency_bench.py \
+  --out results/f1/residency_bench_v2.json \
+  --dag-node n003_f1_v2_residency --parent n001_f1_residency
 
-# 3. Residency, throughput, and NVML joule microbenchmark
-python3 benchmarks/f1_residency_bench.py
+# F1-v2 converged 3-seed shootout (with calibrated eps_halt & >=0.40s NVML windows)
+PYTHONPATH=. python3 benchmarks/f1_tasks.py \
+  --steps 2000 --lr 4e-3 \
+  --out results/f1/f1_shootout_v2.json \
+  --dag-node n004_f1_v2_shootout --parent n002_f1_shootout
 
-# 4. Three-seed F1 starter shootout (S_5 composition, graph reachability, 6x6 Othello)
-python3 benchmarks/f1_tasks.py
+# F2 Solis AutoMitosis scaling, continual worlds, and perturbation anisotropy
+PYTHONPATH=. python3 benchmarks/f2_mitosis_bench.py
+
+# F3 equal-wall-clock & equal-joule showdown vs ~19M Dense Transformer
+PYTHONPATH=. python3 benchmarks/f3_showdown.py
 ```
 
 ### Hardware Profiler Note (`ncu`)
 
-If `/proc/driver/nvidia/params` has `RmProfilingAdminOnly: 1`, run the Nsight Compute check with elevated privileges:
+Because `/proc/driver/nvidia/params` sets `RmProfilingAdminOnly: 1`, `ncu` counters (`lts__t_bytes.sum`, `dram__bytes.sum`) are logged explicitly as `null` in JSON ledgers and `experiments/dag.jsonl`. To capture them directly:
 
 ```bash
 sudo /usr/local/cuda/bin/ncu --metrics lts__t_bytes.sum,dram__bytes.sum --csv \
-  python3 /home/superman66c/Helion/benchmarks/f1_ncu_target.py --variant s2 --tier 32k --K 16
+  python3 /home/superman66c/Helion/benchmarks/f1_ncu_target.py --variant s2 --tier 32k --K 16 --batch 16384
 ```
-
-Unmeasured counter fields are recorded explicitly as `null` in JSON ledgers and `experiments/dag.jsonl`.

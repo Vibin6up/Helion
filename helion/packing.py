@@ -88,6 +88,39 @@ TIER_SPECS: dict[Tier, TierSpec] = {
     "64k": _make_tier_spec("64k"),
 }
 
+MITOTIC_CHANNEL_BYTES = 16384
+MITOTIC_FIELD_BYTES = 64 * 3 * 32 * 2   # 12,288 B
+MITOTIC_ASSOC_BYTES = 64 * 8 * 2        # 1,024 B
+MITOTIC_RESERVED_BYTES = MITOTIC_CHANNEL_BYTES - MITOTIC_FIELD_BYTES - MITOTIC_ASSOC_BYTES  # 3,072 B
+assert MITOTIC_RESERVED_BYTES == 3072
+
+
+def pack_mitotic_channel(
+    m_field: torch.Tensor,
+    m_assoc: torch.Tensor,
+    device: str | torch.device | None = None,
+) -> torch.Tensor:
+    """Pack a single 16 KiB Solis AutoMitosis channel into exact uint8[16384] (fp16).
+
+    Layout:
+      m_field:  [64, 3, 32] fp16 -> 12,288 B (bytes 0..12287)
+      m_assoc:  [64, 8]     fp16 ->  1,024 B (bytes 12288..13311)
+      reserved: 3,072 B zero-pad            (bytes 13312..16383)
+    """
+    assert tuple(m_field.shape) == (64, 3, 32), f"m_field shape {tuple(m_field.shape)}"
+    assert tuple(m_assoc.shape) == (64, 8), f"m_assoc shape {tuple(m_assoc.shape)}"
+    parts = [
+        m_field.detach().to(dtype=torch.float16).contiguous().view(-1),
+        m_assoc.detach().to(dtype=torch.float16).contiguous().view(-1),
+        torch.zeros(MITOTIC_RESERVED_BYTES // 2, dtype=torch.float16, device=m_field.device),
+    ]
+    blob = torch.cat(parts, dim=0).view(torch.uint8).contiguous()
+    if blob.numel() != MITOTIC_CHANNEL_BYTES:
+        raise RuntimeError(f"Mitotic channel size {blob.numel()} != {MITOTIC_CHANNEL_BYTES}")
+    if device is not None:
+        blob = blob.to(device=device, non_blocking=False)
+    return blob
+
 
 def pack_weights(
     tier: Tier,
