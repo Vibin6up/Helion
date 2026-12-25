@@ -33,7 +33,11 @@ Chronological record of every experiment, hardware check, win, partial pass, and
   - Added host-only `helion_query_kernel_attrs` and `helion/ncu_ingest.py`.
   - All 9/9 kernels report `local_bytes = 0`, `static_smem = 0`, `total_smem <= 64 KiB` (`<= 99 KB` CTA cap). Max occupancy: `32k` `3` blocks/SM (`12/48` warps/SM = `25.0%`), `64k` `1` block/SM (`8/48` = `16.7%`), `48k_mitotic` `2` blocks/SM (`8/48` = `16.7%`).
   - Hard L2 ceiling logged: **`384 × 16 KiB` Solis channels** (`6 MiB` L2).
-  - Unprivileged `ncu` remains blocked (`ERR_NVGPUCTRPERM`, `RmProfilingAdminOnly=1`); counters recorded explicitly as `null`.
+  - Unprivileged `ncu` was initially blocked (`ERR_NVGPUCTRPERM`, `RmProfilingAdminOnly=1`), then captured cleanly via `sudo env PYTHONPATH=... /usr/local/cuda/bin/ncu` and ingested (`n_ncu_verified`, sanitized `n013_m3_ncu_verified`, CSV archived at `results/m3/ncu_m3_s2_64k_K16.csv`):
+    - **SMEM Bank Conflicts:** **`0` load**, **`0` store** (Launch 11 & 12).
+    - **MIO Throttle Stall:** **`6.73%` / `6.74%`** (well under `25%` throttle threshold).
+    - **L2 Sector Hit Rate:** **`82.75%` / `82.26%`**, `lts__t_bytes.sum = 19,477,664 / 19,546,400 B`.
+    - **DRAM Bytes vs Exact I/O Floor (`B=16,384, K=16`):** **`5,454,848 / 5,465,472 B`** vs **`5,439,488 B`** (`x_in` `4,194,304` + `y_out` `1,048,576` + `steps` `65,536` + `v_final` `65,536` + `weights` `65,536`) = **`1.0028×–1.0048×`** (**`0.06–0.10` excess bytes per inner step** across `262,144` inner steps). Hardware residency proof **PASS**.
 - **`M3.1` GEPA anisotropy search (`n008_m3_anisotropy_gepa`, 12 candidates + 3-seed validation):**
   - **Honest partial miss (`>= 5×` NOT cleared):** Best 3-seed mean reached **`4.19× ± 0.35`** on `graph_reachability` (`h3 gepa`, `94.47%` acc) and **`3.01× ± 0.21`** on `S_5` (peak single candidate `4.69×` at `cw=0.5, ow=0.1` with accuracy drop to `37.1%`).
   - **Exact guardrail triggered:** Every `h3` run pinned **`max c||x||^2 = 0.9950`** in both FP32 and FP16 against the Poincaré boundary guard. Per plan, queue a **Lorentz-model** hyperbolic variant for Stage 3.

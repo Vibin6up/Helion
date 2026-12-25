@@ -1,0 +1,54 @@
+{
+  "timestamp_utc": "2026-12-25T18:56:58.544043+00:00",
+  "csv_path": "results/m3/ncu_m3_s2_64k_K16.csv",
+  "kernel": "helion_f1_persistent_kernel<48, 64, 16, 1, 65536, 0, 8>",
+  "variant": "s2",
+  "tier": "64k",
+  "B": 16384,
+  "K": 16,
+  "total_inner_steps": 262144,
+  "theoretical_io_floor": {
+    "x_in_bytes": 4194304,
+    "y_out_bytes": 1048576,
+    "steps_bytes": 65536,
+    "v_final_bytes": 65536,
+    "weights_bytes": 65536,
+    "total_floor_bytes": 5439488
+  },
+  "launches": [
+    {
+      "id": 11,
+      "kernel_name": "void <unnamed>::helion_f1_persistent_kernel<48, 64, 16, 1, 65536, 0, 8>(const unsigned char *, const float *, float *, int *, float *, int, int, float, float)",
+      "block_size": "(256, 1, 1)",
+      "grid_size": "(82, 1, 1)",
+      "metrics": {
+        "dram__bytes.sum": 5454848.0,
+        "l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum": 0.0,
+        "l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_st.sum": 0.0,
+        "lts__t_bytes.sum": 19477664.0,
+        "lts__t_sector_hit_rate.pct": 82.75,
+        "smsp__warp_issue_stalled_mio_throttle_per_warp_active.pct": 6.73
+      },
+      "dram_over_io_floor_ratio": 1.002824,
+      "excess_dram_bytes": 15360,
+      "excess_dram_bytes_per_inner_step": 0.0586
+    },
+    {
+      "id": 12,
+      "kernel_name": "void <unnamed>::helion_f1_persistent_kernel<48, 64, 16, 1, 65536, 0, 8>(const unsigned char *, const float *, float *, int *, float *, int, int, float, float)",
+      "block_size": "(256, 1, 1)",
+      "grid_size": "(82, 1, 1)",
+      "metrics": {
+        "dram__bytes.sum": 5465472.0,
+        "l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum": 0.0,
+        "l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_st.sum": 0.0,
+        "lts__t_bytes.sum": 19546400.0,
+        "lts__t_sector_hit_rate.pct": 82.26,
+        "smsp__warp_issue_stalled_mio_throttle_per_warp_active.pct": 6.74
+      },
+      "dram_over_io_floor_ratio": 1.004777,
+      "excess_dram_bytes": 25984,
+      "excess_dram_bytes_per_inner_step": 0.0991
+    }
+  ]
+}

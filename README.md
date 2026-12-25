@@ -64,11 +64,21 @@ PYTHONPATH=. python3 benchmarks/g1_solis_trials.py
 PYTHONPATH=. python3 benchmarks/g1_safety_trials.py
 ```
 
-### Hardware Profiler Note (`ncu`)
+### Hardware Profiler Lock-In (`ncu` — Verified)
 
-Because `/proc/driver/nvidia/params` sets `RmProfilingAdminOnly: 1`, `ncu` counters (`lts__t_bytes.sum`, `dram__bytes.sum`) are logged explicitly as `null` in JSON ledgers and `experiments/dag.jsonl`. To capture them directly:
+`M3.3` hardware counters for `helion_f1_persistent_kernel` (`s2`, `64k`, `K=16`, `B=16,384`) are captured and archived in [results/m3/ncu_m3_s2_64k_K16.csv](results/m3/ncu_m3_s2_64k_K16.csv) and [results/m3/ncu_m3_verified.json](results/m3/ncu_m3_verified.json) (DAG node `n013_m3_ncu_verified`):
+
+- **SMEM Bank Conflicts:** `0` load / `0` store
+- **MIO Throttle Stall:** `6.73%–6.74%` (`<< 25%`)
+- **L2 Sector Hit Rate:** `82.26%–82.75%`
+- **DRAM Bytes:** `5,454,848–5,465,472 B` vs `5,439,488 B` theoretical I/O floor (**`1.0028×–1.0048×`**, `0.06–0.10` excess B/inner-step)
+
+To reproduce on systems with `RmProfilingAdminOnly: 1`:
 
 ```bash
-sudo /usr/local/cuda/bin/ncu --metrics lts__t_bytes.sum,dram__bytes.sum --csv \
-  python3 benchmarks/f1_ncu_target.py --variant s2 --tier 32k --K 16 --batch 16384
+sudo env PYTHONPATH=".:$HOME/.local/lib/python3.14/site-packages" \
+  /usr/local/cuda/bin/ncu \
+  --metrics lts__t_bytes.sum,dram__bytes.sum,l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum,l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_st.sum,smsp__warp_issue_stalled_mio_throttle_per_warp_active.pct,lts__t_sector_hit_rate.pct \
+  --csv python3 benchmarks/f1_ncu_target.py --variant s2 --tier 64k --K 16 --batch 16384 > ncu_m3.csv
+PYTHONPATH=. python3 -m helion.ncu_ingest ncu_m3.csv --node-id n_ncu_verified
 ```

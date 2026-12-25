@@ -1,6 +1,6 @@
 # Helion × Solis Benchmark Results Summary
 
-All results recorded across **3 seeds (`42, 43, 44`)** on NVIDIA RTX 3090 (`SM_86`, `275 W` cap). Every number traces directly to JSON artifacts in `results/` and immutable nodes in `experiments/dag.jsonl`. Uncollected privileged `ncu` counters are explicitly recorded as `null`.
+All results recorded across **3 seeds (`42, 43, 44`)** on NVIDIA RTX 3090 (`SM_86`, `275 W` cap). Every number traces directly to JSON artifacts in `results/` and immutable nodes in `experiments/dag.jsonl`. Privileged Nsight Compute (`ncu`) hardware counters for `s2 64k K=16` are archived and verified in `results/m3/ncu_m3_s2_64k_K16.csv` and `results/m3/ncu_m3_verified.json`.
 
 ## 1. Milestone 1–2 (`F1`–`F3` Falsification Suite)
 
@@ -18,7 +18,7 @@ All results recorded across **3 seeds (`42, 43, 44`)** on NVIDIA RTX 3090 (`SM_8
 
 | Test | Node / Artifact | Headline Result | Verdict |
 | :--- | :--- | :--- | :--- |
-| **`M3.3` `SM_86` Occupancy Audit** | `n007_m3_ncu_audit` (`results/m3/m3_ncu_audit.json`) | 9/9 kernels `0B` local/spill, `<= 64 KiB` SMEM (`32k`: `12/48` warps/SM; `64k`/`48k`: `8/48`); L2 ceiling **`384 × 16 KiB` ch**; `ncu` blocked (`null`, ingestor ready) | **PARTIAL** (needs `sudo ncu`) |
+| **`M3.3` `SM_86` Occupancy & `ncu` Lock-In** | `n007_m3_ncu_audit` / `n013_m3_ncu_verified` (`results/m3/ncu_m3_verified.json`, `results/m3/ncu_m3_s2_64k_K16.csv`) | 9/9 kernels `0B` local/spill, `<= 64 KiB` SMEM (`32k`: `12/48` warps/SM; `64k`/`48k`: `8/48`); L2 ceiling **`384 × 16 KiB` ch**; `s2 64k K=16` (`B=16,384`): **LD/ST bank conflicts `0`/`0`**, MIO throttle **`6.73%–6.74%`**, L2 hit **`82.26%–82.75%`**, DRAM **`5,454,848–5,465,472 B`** vs **`5,439,488 B`** I/O floor (**`1.0028×–1.0048×`**, **`0.06–0.10` excess B/step**) | **PASS (Hardware-Verified)** |
 | **`M3.1` GEPA Anisotropy Search** | `n008_m3_anisotropy_gepa` (`results/m3/m3_anisotropy_gepa.json`) | Graph `h3` GEPA: **`4.19× ± 0.35`** (`94.47%`); `S_5` `h3` GEPA: **`3.01× ± 0.21`** (peak cand `4.69×` @ `37.1%` acc); `max c||x||^2 = 0.9950` boundary hit (queue **Lorentz** for Stage 3) | **PARTIAL** (boundary hit) |
 | **`M3.2-A` `S_5` `K=12,16` + NegEig** | `n009_m3_s5_othello8` (`results/m3/m3_s5_othello8.json`) | `K=12`: `s2_base` `62.25%` → **`s2_negeig` `66.23%`** (beats `real` `66.06%`); `K=16`: `61.95%` → **`65.54%`** (`real` `67.00%`); `JFB` cuts VRAM `24.9 → 19.9 MiB` (`56.25%` acc) | **PASS** (NegEig closes gap) |
 | **`M3.2-A2` `SeqDeltaNet` `β∈(0,2]`** | `n009_m3_s5_othello8` (`results/m3/m3_s5_othello8.json`) | `L=8`: `22.49%` vs `22.34%`; `L=16`: `19.51%` vs `19.46%` | **NEGATIVE** (linear rank-1 fails `S_5`) |

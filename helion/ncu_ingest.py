@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import csv
 import io
+import re
 from pathlib import Path
 from typing import Any
 
@@ -59,7 +60,8 @@ def main() -> None:
     parsed = parse_ncu_csv(raw)
     flat_metrics: dict[str, Any] = {"ncu_parse_status": parsed["status"]}
     for kname, mdict in parsed["kernels"].items():
-        short = kname.split("<")[0][-32:]
+        m = re.search(r"(helion_[a-zA-Z0-9_]+)", kname)
+        short = m.group(1) if m else kname.split("(")[0][-32:]
         for req in REQUIRED_NCU_METRICS:
             flat_metrics[f"{short}:{req}"] = mdict.get(req, {}).get("value")
 
