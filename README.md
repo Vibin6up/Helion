@@ -4,14 +4,22 @@
 
 Helion pins a tiny (`32 KiB` or `64 KiB`) Zero-RMSNorm looped spinor core in L1/Shared Memory so `K` reasoning iterations execute purely in registers without L2 or GDDR6X round-trips during the inner loop. Companion horizontal growth uses an L2-resident **Solis `AutoMitosis` bank** (`1 → 256 × 16 KiB = 4.0 MiB`), paging only the active `16 KiB` channel into SMEM once per episode/query (`48 KiB` total SMEM).
 
-## Kernels (All 9/9 Zero-Spill on `SM_86`)
+## Kernels (Zero-Spill on `SM_86` Across Revisions)
+
+| Revision / Milestone | Compiled Kernels | Breakdown | Compiler & Flags |
+| :--- | :--- | :--- | :--- |
+| **`m3-ncu-verified` (`2afac12`)** | **`9/9` zero-spill** | `6` `helion_f1_persistent_kernel` (`s2`/`h3`/`real` × `32k`/`64k`) + `3` `helion_f2_mitotic_kernel` | `nvcc` (`SM_86`), `-O3 -arch=sm_86 --use_fast_math` |
+| **`n014` (`036208b`)** | **`11/11` zero-spill** | `+2` `dyt` `helion_f1_persistent_kernel` (`32k`/`64k`) | `nvcc` (`SM_86`), `-O3 -arch=sm_86 --use_fast_math` |
+| **`n030` (`534f5be`) – `HEAD`** | **`12/12` zero-spill** | `+1` `helion_f1_w8a16_s2_kernel` (`N_S=64`, `80` regs, `0 B` local/spill) | `nvcc V13.5.79` (`CUDA 13.5`), `-O3 -arch=sm_86 --use_fast_math -Xptxas=-v --allow-unsupported-compiler -std=c++17 -Xcompiler -fPIC` (`helion/cuda_ext.py`) |
 
 - **`helion_f1_persistent_kernel` (`32k`: 4 warps × 2 CTAs/SM; `64k`: 8 warps × 1 CTA/SM):**
   - `s2` (Cayley-LLG, Zero-RMSNorm), `h3` (Poincaré Ball, Zero-RMSNorm), `real` (Looped Residual + SiLU + `RMSNorm` control), `dyt` (Radial DyT, Gate 1 trial).
   - Exact byte budgets (`32,768 B` and `65,536 B`), `cp.async.cg.shared.global` load, register-level `__shfl_xor_sync` adaptive halting.
-  - `ptxas`: **11/11 kernels** (8 `f1` + 3 `f2_mitotic`), `0` spill stores, `0` spill loads, `0` stack bytes (`32k`: `47–48` regs, `64k`: `64` regs). Regression anchor tag: `m3-ncu-verified` (`2afac12`).
+  - `ptxas`: **12/12 kernels** at `HEAD` (`8` `f1` + `3` `f2_mitotic` + `1` `f1_w8a16`), `0` spill stores, `0` spill loads, `0` stack bytes (`32k`: `47–48` regs, `64k`: `64` regs, `64k_w8a16`: `80` regs). Regression anchor tag: `m3-ncu-verified` (`2afac12`).
 - **`helion_f2_mitotic_kernel` (`48k_mitotic`: `32 KiB` core + `16 KiB` active L2 channel, 4 warps × 2 CTAs/SM):**
   - Single-pass `cp.async` staging of core + active channel into `49,152 B` SMEM; `48` regs, `0` spills.
+
+*Residency scope note (E1):* These kernels stage packed weights in shared memory and keep inner-loop state on chip. Aggregate DRAM bytes near the modelled floor (`1.0028×–1.0048×` in `n013_m3_ncu_verified`) are strong macro-level evidence, but do not by themselves prove the absence of every internal L2 access or that all instructions are strictly register-only.
 
 See [RESULTS.md](RESULTS.md) for the full `F1`–`F3`, Milestone 3, and Gate 1 tables, and [TRAINING_LOG.md](TRAINING_LOG.md) for chronological lab notes and negative results.
 
@@ -25,7 +33,7 @@ See [RESULTS.md](RESULTS.md) for the full `F1`–`F3`, Milestone 3, and Gate 1 t
 | **`F2-2B` Continual Worlds** (`256` domains) | Routing / Recall / Cold `0o600` restart / Rectification vs `R3` & `R5` | **`100.00%`** top-1 / **`100.00%`** recall / **`100.00%`** post-restart; oblique rectify `fp64` drift **`5.55e-16`**; `R3` additive `19.51%`; `R5` replay `dom0` `6.25%`; sleep rollback diff **`0.0`** (`683 ms`) | **PASS** |
 | **`F2-2C` Perturbation Anisotropy** ([`arXiv:2612.10343`](https://arxiv.org/abs/2612.10343)) | `Δ_tangent / Δ_ortho` post-training (`>= 5×` target) | `h3`: **`1.23× → 2.50×`**; `s2`: `1.21× → 1.16×`; `real`: `1.26× → 0.98×` (`τ_⊥` non-decaying) | **PARTIAL** (`h3` strongest, below `5×`) |
 | **`F3-A` Equal-Wall-Clock & Joule** (`64 KiB h3` vs `18.97M` `fp16` Transformer) | Throughput / Energy / `6×6` Othello H2H (`60` games) / vs Negamax-2 (`30` games) | **`157.9×` faster** (`B=2048`), **`215.0×` energy efficiency** (`33.0` vs `7,952.7` µJ/ev seed 42); H2H **`47W / 1D / 12L` (`79.2%`)**; vs NM-2: Helion **`14/30`**, Dense `8/30` | **PASS** |
-| **`F3-B` Unseen-Rule Adaptation** (`50 ms` wall-clock) | New-rule acc / Original anchor retention | Helion `AutoMitosis` (**`0.70 ms`**): **`97.9%`** / **`100.0%`**; Dense-19M (`10` steps): `38.5%` / `52.1% → 27.1%` | **PASS** |
+| **`F3-B` Unseen-Rule Adaptation** (`50 ms` wall-clock) | New-rule acc / Original anchor retention *(erratum: noisy associative adaptation microbenchmark, 16 orthogonal directions, known channel)* | Helion `AutoMitosis` (**`0.70 ms`**): **`97.9%`** / **`100.0%`**; Dense-19M (`10` steps): `38.5%` / `52.1% → 27.1%` | **PASS** *(microbenchmark)* |
 
 *Static MSE note (`F3-A`):* `Dense-19M` (`36.2 MiB`) achieved `0.0302` MSE vs `Helion-64k(h3)` (`64 KiB`, `579×` smaller) `0.0335` MSE (with Helion edging sign accuracy `88.6–89.4%` vs `87.7–88.7%`).
 
@@ -35,19 +43,19 @@ See [RESULTS.md](RESULTS.md) for the full `F1`–`F3`, Milestone 3, and Gate 1 t
 export CUDA_HOME=/usr/local/cuda
 export PATH=/usr/local/cuda/bin:$PATH
 
-# Unit, parity, manifold, nullspace, atomic 0o600, and anisotropy tests (11/11)
+# Unit, parity, manifold, nullspace, atomic 0o600, anisotropy, and P0/P1 audit tests (38/38 at 24c941f + P0/P1 tests)
 PYTHONPATH=. python3 -m unittest discover -s tests -v
 
-# F1-v2 residency & NVML joule benchmark
+# F1-v2 residency & NVML joule benchmark (writes to fresh repro path)
 PYTHONPATH=. python3 benchmarks/f1_residency_bench.py \
-  --out results/f1/residency_bench_v2.json \
-  --dag-node n003_f1_v2_residency --parent n001_f1_residency
+  --out results/repro/residency_bench_v2.json \
+  --dag-node n_repro_f1_v2_residency --parent n001_f1_residency
 
-# F1-v2 converged 3-seed shootout (with calibrated eps_halt & >=0.40s NVML windows)
+# F1-v2 converged 3-seed shootout (writes to fresh repro path)
 PYTHONPATH=. python3 benchmarks/f1_tasks.py \
   --steps 2000 --lr 4e-3 \
-  --out results/f1/f1_shootout_v2.json \
-  --dag-node n004_f1_v2_shootout --parent n002_f1_shootout
+  --out results/repro/f1_shootout_v2.json \
+  --dag-node n_repro_f1_v2_shootout --parent n002_f1_shootout
 
 # F2 Solis AutoMitosis scaling, continual worlds, and perturbation anisotropy
 PYTHONPATH=. python3 benchmarks/f2_mitosis_bench.py
@@ -103,3 +111,14 @@ sudo env PYTHONPATH=".:$HOME/.local/lib/python3.14/site-packages" \
   --csv python3 benchmarks/f1_ncu_target.py --variant s2 --tier 64k --K 16 --batch 1 > ncu_b1.csv
 PYTHONPATH=. python3 scripts/ingest_g1_ncu_traces.py --dyt-csv ncu_dyt.csv --b1-csv ncu_b1.csv
 ```
+
+## Dated Scope Errata (2026-12-25 — Astra Independent Review of `24c941f`)
+
+Archived review: [2026-12-25_astra_review_24c941f.md](docs/reviews/2026-12-25_astra_review_24c941f.md) · [2026-12-25_astra_remediation_24c941f.md](docs/reviews/2026-12-25_astra_remediation_24c941f.md) · [helion_check_24c941f.py](docs/reviews/helion_check_24c941f.py) · [helion_check_24c941f.out](docs/reviews/helion_check_24c941f.out). Full per-row table in [RESULTS.md#dated-scope-errata-2026-12-25--independent-review-of-24c941f](RESULTS.md#dated-scope-errata-2026-12-25--independent-review-of-24c941f).
+
+- **`P4` (`n034`, `p4_rsi_closed_loop.json`):** The original generator (`_build_transfer_grammar_sets`) repeats `10` distinct sentence pairs across `100` train and `50` test rows (`50/50` exact overlap). The reported `20% → 90%` measures **repeat-item improvement**, not unseen transfer; `P4.3` final retention fits a separate linear-head capacity probe. Retained intact with this scope; unseen transfer is evaluated separately in `n037_b`.
+- **`n036` Tier 3 (`path_b_tier3_collapse_control.json`):** On frozen `Qwen3-1.7B`, the counterfactually trained adapter (`540,673` params, `bias=False`) followed the supplied memory vector on an index-supplied 16-association set (`48/48` matched, `48/48` swapped-target first-token matches across 3 seeds; `46/48` matched & `44/48` cyclic pairings estimated seen in training). Real text-to-key retrieval and unseen bindings are evaluated separately in `n037_a1`. Legacy `n035` (`542,977` params, `bias=True`) lacks the anti-collapse gate field.
+- **`P3.1b` (`p3_multich_1000ep.json`):** Tests **known-address multi-channel storage** (stored channel supplied at read time; `b_v` operator-norm check is a separate 32-key probe). Blind-router recall is evaluated separately in `n037_c`.
+- **`P1.3` MQAR & `F3-B`:** Orthogonal-subspace / noisy associative microbenchmarks (not general natural-language long-context or latent rule transfer).
+- **`discord_lab.py`:** Verified as a **label-level** dual-backend dry-run harness (routing, trust tiers, abstention, `0o600` snapshot, and oblique-nullspace deletion). It constructs `LatentHippocampusAdapter` at init but does not yet put the adapter on the live generation path.
+- **Historical receipts preserved:** All prior JSON/CSV receipts under `results/` (`n035`, `n036`, `p4_rsi_closed_loop.json`, etc.) remain untouched; replacement evaluations use new run IDs (`n037+`) and fresh paths under `results/n037/`.

@@ -1,0 +1,4 @@
+1. Pre-fix check_tier3_collapse_gate(swapped_follow=0.0): True (EXPECTED: should be rejected by new causal gate)
+2. Pre-fix P4 legacy split: train=100 (unique=10), test=50 (unique=10), row_overlap=50, unique_overlap=10, unique_unseen=0
+3a. Pre-fix np.quantile linear interpolation on 1..20 alpha=0.10: q_level=0.9500, val=19.05 (exact order stat k=19 -> 19.0)
+3b. Pre-fix g3_live_s2_dryrun.py shares all_lines[:120] across prefix buckets before split: True

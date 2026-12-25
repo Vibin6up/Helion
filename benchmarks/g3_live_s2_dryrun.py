@@ -75,14 +75,26 @@ def main() -> None:
     _, val_text, _ = load_real_corpus(args.val_file, val_file=args.val_file)
     all_lines = [ln.strip() for ln in val_text.splitlines() if 40 <= len(ln.strip()) <= 160]
     cal_lines = all_lines[:120]
+    cal_group_ids: list[int] | None = None
     if args.length_matched:
-        # Fix A2b: 360 disjoint prefix samples for split-conformal full-cov Mahalanobis (216 fit / 144 cal)
+        # P0 fix: assign strictly disjoint source-line slices BEFORE prefix slicing
+        short_idx = list(range(0, min(360, len(all_lines))))
+        med_idx = [i for i in range(360, min(720, len(all_lines))) if len(all_lines[i]) >= 64][:120]
+        long_idx = [i for i in range(720, min(1080, len(all_lines))) if len(all_lines[i]) >= 128][:120]
+        eval_start = 1080 if len(all_lines) >= 1130 else max(short_idx + med_idx + long_idx, default=-1) + 1
+        eval_idx = list(range(eval_start, min(eval_start + 50, len(all_lines))))
+        used_cal = set(short_idx) | set(med_idx) | set(long_idx)
+        assert set(short_idx).isdisjoint(med_idx)
+        assert set(short_idx).isdisjoint(long_idx)
+        assert set(med_idx).isdisjoint(long_idx)
+        assert used_cal.isdisjoint(eval_idx)
         cal_texts = (
-            [ln[:48] for ln in all_lines[:360]]
-            + [ln[:96] for ln in all_lines[:120] if len(ln) >= 64]
-            + [ln for ln in all_lines[:120] if len(ln) >= 128]
+            [all_lines[i][:48] for i in short_idx]
+            + [all_lines[i][:96] for i in med_idx]
+            + [all_lines[i] for i in long_idx]
         )
-        id_prompts = [ln[:48] for ln in all_lines[360:410]]
+        cal_group_ids = short_idx + med_idx + long_idx
+        id_prompts = [all_lines[i][:48] for i in eval_idx]
     else:
         cal_texts = cal_lines
         id_prompts = [ln[:48] for ln in all_lines[120:170]]
@@ -116,7 +128,14 @@ def main() -> None:
             cal_ents.append(ent)
             cal_lens.append(len(ln))
         if args.length_matched:
-            lab.fit_abstention_bucketed(np.stack(cal_feats), np.asarray(cal_ents), np.asarray(cal_lens), edges=(64, 128), alpha=args.alpha)
+            lab.fit_abstention_bucketed(
+                np.stack(cal_feats),
+                np.asarray(cal_ents),
+                np.asarray(cal_lens),
+                edges=(64, 128),
+                alpha=args.alpha,
+                group_ids=np.asarray(cal_group_ids, dtype=np.int64),
+            )
         else:
             lab.fit_abstention(np.stack(cal_feats), np.asarray(cal_ents))
 
@@ -245,6 +264,7 @@ def main() -> None:
         "sql_code_ood_abstain_rate": round(sql_code_abstained / 20.0, 4),
         "entropy_weight": lab.abstention.entropy_weight,
         "shrinkage": lab.abstention.shrinkage,
+        "conformal_bucket_diagnostics": lab.abstention.bucket_diagnostics(),
         "conformal_auroc": round(conf_auroc, 4),
         "entropy_auroc": round(ent_auroc, 4),
         "id_word_rep4_mean": round(float(np.mean(id_w_rep4)) if id_w_rep4 else 0.0, 4),

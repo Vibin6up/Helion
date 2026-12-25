@@ -144,8 +144,16 @@ class HelionDiscordLab:
         lengths: np.ndarray,
         edges: tuple[int, ...] = (64, 128),
         alpha: float = 0.05,
+        group_ids: np.ndarray | None = None,
     ) -> None:
-        self.abstention.fit_bucketed(id_embeddings, id_entropies, lengths, edges=edges, alpha=alpha)
+        self.abstention.fit_bucketed(
+            id_embeddings,
+            id_entropies,
+            lengths,
+            edges=edges,
+            alpha=alpha,
+            group_ids=group_ids,
+        )
 
     def handle_teach(
         self,

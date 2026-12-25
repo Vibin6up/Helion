@@ -1,0 +1,36 @@
+Checked 39 file hashes at Helion 24c941f91cf91fbe943df821bdb7c20e3e05e909 and Solis fb580899dd1ec847d58b7235bf784e0b571e476a
+P4 train=100 unique=10 test=50 unique=10
+P4 test rows present by cycle 1: 50 unique unseen: 0
+naive_collapse_control gates [False, False, False]
+  off [0, 0, 0] 0/48
+  on_matched [16, 16, 16] 48/48
+  on_mean [13, 13, 14] 40/48
+  on_shuffled [9, 7, 8] 24/48
+  on_shuffled_follows_swapped_target [3, 6, 5] 14/48
+anti_collapse_counterfactual gates [True, True, True]
+  off [0, 0, 0] 0/48
+  on_matched [16, 16, 16] 48/48
+  on_mean [0, 1, 0] 1/48
+  on_shuffled [0, 0, 0] 0/48
+  on_shuffled_follows_swapped_target [16, 16, 16] 48/48
+Synthetic sensitivity check: current gate with swapped-follow set to 0: True
+16-way index decoder ignoring the question (matched, cyclic original, cyclic swapped): 16 0 16
+Legacy six-fact record contains collapse_gate_passed: False
+F1 real 131072 3222743 eval/s 1.0 x real, 84.897 uJ/ev
+F1 s2 131072 4233211 eval/s 1.3135 x real, 65.93 uJ/ev
+F1 h3 131072 3870062 eval/s 1.2009 x real, 69.292 uJ/ev
+M3 launch / bytes / stated floor / excess % 11 5454848 5439488 0.2824
+M3 launch / bytes / stated floor / excess % 12 5465472 5439488 0.4777
+DAG rows 37 missing revision ['n001_f1_residency', 'n002_f1_shootout']
+DAG parents absent []
+Solis phase12 prediction digest matches checked-in receipt: True beb1254eb9479d13c2fd270789b1b37f3e36dedb45b5f094b0568aeca8b839b7
+CPU dependencies 2.15.0+cu132 2.5.5
+n036 reconstructed training pairs: seed / unique / matched seen / cyclic seen 42 238 16 14
+n036 reconstructed training pairs: seed / unique / matched seen / cyclic seen 43 241 15 16
+n036 reconstructed training pairs: seed / unique / matched seen / cyclic seen 44 231 15 14
+Continual-ARC zero transformation gives identical keys, values and queries 42 True
+Continual-ARC zero transformation gives identical keys, values and queries 137 True
+Continual-ARC zero transformation gives identical keys, values and queries 2026 True
+RAG tie winner after append with identical key (old=1, new=2): 1
+Bias-free adapter on zeros with nonzero gate max abs: 0.0
+No model weights loaded, no live endpoint calls.

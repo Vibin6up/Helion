@@ -149,3 +149,15 @@ def check_tier3_collapse_gate(res: dict[str, Any]) -> bool:
         and geom["mean_pairwise_cos"] < 0.90
         and res["base_nll_drift"] <= 1e-5
     )
+
+
+def check_tier3_causal_follow_gate(res: dict[str, Any], swapped_min: float = 0.90) -> bool:
+    """Strict causal vector-following gate: requires anti-collapse gate AND swapped-target obedience."""
+    if not check_tier3_collapse_gate(res):
+        return False
+    if "on_shuffled_follows_swapped_target" not in res:
+        return False
+    val = float(res["on_shuffled_follows_swapped_target"])
+    if not math.isfinite(val):
+        return False
+    return val >= float(swapped_min)

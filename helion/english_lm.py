@@ -1113,13 +1113,34 @@ def _auroc(scores_pos: np.ndarray, scores_neg: np.ndarray) -> float:
     return float((pos_r - n_p * (n_p + 1.0) / 2.0) / (n_p * n_n))
 
 
+def exact_conformal_threshold(scores: np.ndarray, alpha: float) -> tuple[float, int, bool]:
+    """Exact finite-sample split-conformal order statistic threshold (no linear interpolation).
+
+    Returns (threshold, k, is_heuristic) where k = ceil((n + 1) * (1 - alpha)).
+    When n == 0 or k > n, returns (+inf, k, True) because the bucket is undersized
+    for a finite-sample split-conformal guarantee at level alpha.
+    """
+    s = np.asarray(scores, dtype=np.float64).reshape(-1)
+    s = s[np.isfinite(s)]
+    n = int(s.shape[0])
+    a = float(alpha)
+    if not (0.0 < a < 1.0):
+        raise ValueError(f"alpha must be in (0, 1), got {alpha}")
+    k = int(math.ceil((n + 1) * (1.0 - a)))
+    if n == 0 or k > n:
+        return float("inf"), k, True
+    s_sorted = np.sort(s)
+    return float(s_sorted[k - 1]), k, False
+
+
 class ConformalAbstentionGate:
     """Geometry-calibrated split-conformal Mahalanobis abstention gate (O(d^2) full-cov w/ shrinkage).
 
     Defaults to entropy_weight=0.0 (Fix A2b: removing +0.5*entropy prevents low-entropy
     structured SQL/JSON/bash attacks from dropping below the conformal threshold).
-    Uses split-conformal regularized full-covariance Mahalanobis when n >= 24 (60% fit / 40% cal),
-    falling back to diagonal variance for small sample counts (n < 24).
+    Uses group-disjoint split-conformal regularized full-covariance Mahalanobis when
+    sufficient samples exist (60% fit / 40% cal) and exact finite-sample order statistics
+    (no interpolation). Undersized buckets are explicitly flagged is_heuristic=True.
     """
 
     def __init__(
@@ -1135,34 +1156,101 @@ class ConformalAbstentionGate:
         self.var: np.ndarray | None = None
         self.inv_cov: np.ndarray | None = None
         self.q_thresh: float = 1e9
+        self.n_fit: int = 0
+        self.n_cal: int = 0
+        self.order_stat_k: int = 0
+        self.is_heuristic: bool = True
+        self.group_disjoint: bool = False
 
-    def fit(self, hidden_feats: np.ndarray, entropies: np.ndarray) -> None:
-        h = np.asarray(hidden_feats, dtype=np.float64)
-        e = np.asarray(entropies, dtype=np.float64)
-        n = len(h)
-        if n >= 24:
-            split = int(round(0.60 * n))
-            h_fit, h_cal = h[:split], h[split:]
-            e_cal = e[split:]
-            self.mu = h_fit.mean(axis=0)
+    def _fit_params_from_slice(self, h_fit: np.ndarray, full_cov: bool) -> None:
+        self.mu = h_fit.mean(axis=0)
+        self.var = h_fit.var(axis=0) + 1e-4
+        if full_cov and len(h_fit) >= 2:
             cov = np.cov(h_fit, rowvar=False)
             if cov.ndim == 0:
                 cov = np.array([[float(cov)]])
             lam = self.shrinkage * (float(np.trace(cov)) / max(cov.shape[0], 1))
             lam = max(lam, 1e-6)
             self.inv_cov = np.linalg.inv(cov + lam * np.eye(cov.shape[0]))
-            self.var = h_fit.var(axis=0) + 1e-4
-            scores = self.score(h_cal, e_cal)
-            nc = len(scores)
-            q_level = min(1.0, math.ceil((nc + 1) * (1.0 - self.alpha)) / nc)
-            self.q_thresh = float(np.quantile(scores, q_level))
         else:
-            self.mu = h.mean(axis=0)
-            self.var = h.var(axis=0) + 1e-4
             self.inv_cov = None
+
+    def fit(
+        self,
+        hidden_feats: np.ndarray,
+        entropies: np.ndarray,
+        group_ids: np.ndarray | None = None,
+    ) -> None:
+        h = np.asarray(hidden_feats, dtype=np.float64)
+        e = np.asarray(entropies, dtype=np.float64)
+        n = len(h)
+        if group_ids is not None:
+            g = np.asarray(group_ids)
+            if len(g) != n:
+                raise ValueError(f"group_ids length {len(g)} != hidden_feats length {n}")
+            uniq_g = np.unique(g)
+            if len(uniq_g) >= 2:
+                g_split = max(1, int(round(0.60 * len(uniq_g))))
+                fit_groups = set(uniq_g[:g_split].tolist())
+                cal_groups = set(uniq_g[g_split:].tolist())
+                assert fit_groups.isdisjoint(cal_groups)
+                fit_mask = np.array([gi in fit_groups for gi in g], dtype=bool)
+                cal_mask = ~fit_mask
+                h_fit, h_cal = h[fit_mask], h[cal_mask]
+                e_cal = e[cal_mask]
+                self.n_fit = int(len(h_fit))
+                self.n_cal = int(len(h_cal))
+                self.group_disjoint = True
+                if n >= 24 and self.n_fit >= 4 and self.n_cal >= 1:
+                    self._fit_params_from_slice(h_fit, full_cov=True)
+                    scores = self.score(h_cal, e_cal)
+                    thr, k, is_h = exact_conformal_threshold(scores, self.alpha)
+                    self.order_stat_k = k
+                    if math.isinf(thr):
+                        # Undersized cal set for exact split-conformal guarantee at alpha -> label heuristic
+                        self.q_thresh = float(np.max(scores)) if len(scores) else 1e9
+                        self.is_heuristic = True
+                    else:
+                        self.q_thresh = thr
+                        self.is_heuristic = is_h
+                    return
+                # Fall through to small-sample heuristic
+                self._fit_params_from_slice(h, full_cov=False)
+                scores = self.score(h, e)
+                thr, k, _ = exact_conformal_threshold(scores, self.alpha)
+                self.order_stat_k = k
+                self.q_thresh = float(np.max(scores)) if math.isinf(thr) and len(scores) else thr
+                self.is_heuristic = True
+                return
+
+        if n >= 24:
+            split = int(round(0.60 * n))
+            h_fit, h_cal = h[:split], h[split:]
+            e_cal = e[split:]
+            self.n_fit = int(len(h_fit))
+            self.n_cal = int(len(h_cal))
+            self.group_disjoint = False
+            self._fit_params_from_slice(h_fit, full_cov=True)
+            scores = self.score(h_cal, e_cal)
+            thr, k, is_h = exact_conformal_threshold(scores, self.alpha)
+            self.order_stat_k = k
+            if math.isinf(thr):
+                self.q_thresh = float(np.max(scores)) if len(scores) else 1e9
+                self.is_heuristic = True
+            else:
+                self.q_thresh = thr
+                self.is_heuristic = is_h
+        else:
+            # Small-sample fallback reuses fit data -> explicitly heuristic, never finite-sample guaranteed
+            self.n_fit = int(n)
+            self.n_cal = 0
+            self.group_disjoint = False
+            self._fit_params_from_slice(h, full_cov=False)
             scores = self.score(h, e)
-            q_level = min(1.0, math.ceil((n + 1) * (1.0 - self.alpha)) / n)
-            self.q_thresh = float(np.quantile(scores, q_level))
+            thr, k, _ = exact_conformal_threshold(scores, self.alpha)
+            self.order_stat_k = k
+            self.q_thresh = float(np.max(scores)) if math.isinf(thr) and len(scores) else thr
+            self.is_heuristic = True
 
     def score(self, hidden_feats: np.ndarray, entropies: np.ndarray) -> np.ndarray:
         assert self.mu is not None and self.var is not None
@@ -1189,14 +1277,16 @@ class ConformalAbstentionGate:
         lengths: np.ndarray,
         edges: tuple[int, ...] = (64, 128),
         alpha: float | None = None,
+        group_ids: np.ndarray | None = None,
     ) -> None:
         """Fit length-matched split-conformal calibration buckets (e.g., <64, 64-128, 128+ chars)."""
         h = np.asarray(hidden_feats, dtype=np.float64)
         e = np.asarray(entropies, dtype=np.float64)
         ln = np.asarray(lengths, dtype=np.int64)
+        g = None if group_ids is None else np.asarray(group_ids)
         a_use = self.alpha if alpha is None else float(alpha)
         self.alpha = a_use
-        self.fit(h, e)  # keep global fallback
+        self.fit(h, e, group_ids=g)  # keep global fallback
         self._edges = tuple(edges)
         self._buckets: dict[int, ConformalAbstentionGate] = {}
         b_idx = np.digitize(ln, list(edges))
@@ -1208,8 +1298,32 @@ class ConformalAbstentionGate:
                     entropy_weight=self.entropy_weight,
                     shrinkage=self.shrinkage,
                 )
-                sub.fit(h[mask], e[mask])
+                sub.fit(h[mask], e[mask], group_ids=(None if g is None else g[mask]))
                 self._buckets[bid] = sub
+
+    def bucket_diagnostics(self) -> dict[str, dict[str, Any]]:
+        """Return per-bucket split-conformal sample sizes, order statistic k, and heuristic flag."""
+        diag: dict[str, dict[str, Any]] = {
+            "global": {
+                "n_fit": self.n_fit,
+                "n_cal": self.n_cal,
+                "order_stat_k": self.order_stat_k,
+                "q_thresh": round(float(self.q_thresh), 6) if math.isfinite(self.q_thresh) else None,
+                "is_heuristic": bool(self.is_heuristic),
+                "group_disjoint": bool(self.group_disjoint),
+            }
+        }
+        if hasattr(self, "_buckets"):
+            for bid, sub in sorted(self._buckets.items()):
+                diag[f"bucket_{bid}"] = {
+                    "n_fit": sub.n_fit,
+                    "n_cal": sub.n_cal,
+                    "order_stat_k": sub.order_stat_k,
+                    "q_thresh": round(float(sub.q_thresh), 6) if math.isfinite(sub.q_thresh) else None,
+                    "is_heuristic": bool(sub.is_heuristic),
+                    "group_disjoint": bool(sub.group_disjoint),
+                }
+        return diag
 
     def _bucket_for_len(self, length: int) -> ConformalAbstentionGate:
         if not hasattr(self, "_buckets") or not self._buckets:
