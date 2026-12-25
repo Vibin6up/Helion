@@ -1,0 +1,61 @@
+# Helion × Solis Training & Experiment Log
+
+Chronological record of every experiment, hardware check, win, partial pass, and negative result on NVIDIA RTX 3090 (`SM_86`, `275 W` power limit, `CUDA 13.5`, `PyTorch 2.15.0+cu132`, `Triton 3.9.0`).
+
+---
+
+## Milestone 1 — `F1` Fused SMEM Kernel Pair (`n001`–`n002`, commit `350674f`)
+
+- **Build:** Compiled `helion/csrc/helion_f1_kernels.cu` as a pure standalone CUDA `.so` (`nvcc -shared -O3 -arch=sm_86 --use_fast_math -Xptxas=-v`) using `cp.async.cg.shared.global` loads and register-level `__shfl_xor_sync` adaptive halting.
+- **Bug caught & fixed:** `h3` Poincaré Möbius addition drifted 3 ULPs outside `c * ||x||^2 = 1.0` at `k = 16` under extreme drive (`max_norm2 = 1.00000036 → 1863.3`). Fixed with a zero-`sqrt` FP32 boundary guard (`c * ||y||^2 > 0.995 → scale by 0.995 / (c * ||y||^2)`) in both CUDA and PyTorch reference.
+- **Residency (`n001_f1_residency`):** `0` spills across all 6 kernels (`32k`: `47–48` regs; `64k` 4-warp: `64` regs). Per-step cost dropped monotonically with `K` (`32k`: `6.53 → 5.67 ns/(eval·step)`).
+- **Finding / issue:** `64k` at 4 warps/CTA (`1` CTA/SM = `4` warps/SM) hid `RMSNorm` + `rsqrtf` + `expf` stalls, so `s2`/`h3`/`real` tied around `3.08–3.13M/s`. Also `f1_tasks.py` eval windows (`~19 ms`) were shorter than NVML's mJ counter tick, yielding some `0.0 uJ/eval` entries.
+
+## Milestone 2 — `F1-v2`, `F2` Solis `AutoMitosis`, & `F3` Showdown (`n003`–`n006`, commit `22cac38`)
+
+- **Kernel upgrade (`n003_f1_v2_residency`):** Widened `64k` from 4 to **8 warps/CTA** (`256` threads, `1` CTA/SM = `8` warps/SM, still `64` regs, `0` spills) and added the fused `48 KiB` `F2` mitotic kernel (`32 KiB` core + `16 KiB` active L2 channel, `48` regs, `0` spills).
+  - **Result:** Eliminating `RMSNorm` unlocked **`+31.3%` speedup / `-22.3%` µJ/eval** for `s2` (`4.23M/s` vs `3.22M/s`) and **`+20.1%` speedup / `-18.4%` µJ/eval** for `h3` (`3.87M/s`).
+- **`F1-v2` converged 3-seed shootout (`n004_f1_v2_shootout`, `2,000` steps, `>= 0.40s` NVML windows):**
+  - Every config logged valid non-zero NVML `µJ/eval`.
+  - `h3` won `64k` graph reachability (`94.54%` vs `real` `94.20%`) and `6×6` Othello (`0.0358` MSE vs `real` `0.0389`, `32k h3` `0.0321`), while `real` slightly led `S_5` (`66.79%` vs `s2` `65.86%`, `h3` `64.76%`).
+  - Calibrated `eps_halt` gave early exits on `32k h3` graph reachability (`7.56` steps, `20.08M/s` vs `19.61M/s`, `-0.22 pp`).
+- **`F2` L2 `AutoMitosis` (`n005_f2_mitosis`):**
+  - Scaling `1 → 64 → 256 × 16 KiB` (`4.0 MiB` in L2) slowed the fused kernel by only **`+0.44%`** vs `C=1` (`19.06M/s → 18.97M/s`, target `<= 10%`).
+  - `256`-domain continual recall: **`100.00%`** top-1 routing, **`100.00%`** recall, **`100.00%`** post `0o600` restart; oblique nullspace rectification **`5.55e-16`** `fp64` drift. Controls: `R3` additive `19.51%`, `R5` replay `dom0` `6.25%`. Sleep consolidation rollback diff **`0.0`** (`683.3 ms`).
+  - **Partial miss (`F2-2C`):** `h3` perturbation anisotropy reached `2.50×` (vs `s2` `1.16×`, `real` `0.98×`) — clearest separation, but below the `>= 5×` target.
+- **`F3` equal-wall-clock & joule showdown (`n006_f3_showdown`):**
+  - `64 KiB` `h3` vs **`18.97M`-param** `DenseOthelloTransformer` (`36.2 MiB` `fp16` SDPA, **`579×` larger**): **`157.9×` faster** (`B=2048`), **`215.0×` energy efficiency** (`33.0` vs `7,952.7 µJ/ev` seed 42), **`47W / 1D / 12L` (`79.2%`)** H2H (`128` vs `4` leaves/move), and **`14/30`** vs Negamax-2 (Dense `8/30`).
+  - `F3-B` `50 ms` unseen rule shift: Helion `AutoMitosis` (`0.70 ms`) **`97.9%`** new-rule / **`100.0%`** anchor retention vs Dense-19M (`10` AdamW steps) `38.5%` / anchor collapsed `52.1% → 27.1%`.
+
+## Milestone 3 — Occupancy Audit, GEPA Anisotropy, `S_5` NegEig, & `8×8` MCTS (`n007`–`n009`)
+
+- **`M3.3` Occupancy & `ncu` audit (`n007_m3_ncu_audit`):**
+  - Added host-only `helion_query_kernel_attrs` and `helion/ncu_ingest.py`.
+  - All 9/9 kernels report `local_bytes = 0`, `static_smem = 0`, `total_smem <= 64 KiB` (`<= 99 KB` CTA cap). Max occupancy: `32k` `3` blocks/SM (`12/48` warps/SM = `25.0%`), `64k` `1` block/SM (`8/48` = `16.7%`), `48k_mitotic` `2` blocks/SM (`8/48` = `16.7%`).
+  - Hard L2 ceiling logged: **`384 × 16 KiB` Solis channels** (`6 MiB` L2).
+  - Unprivileged `ncu` remains blocked (`ERR_NVGPUCTRPERM`, `RmProfilingAdminOnly=1`); counters recorded explicitly as `null`.
+- **`M3.1` GEPA anisotropy search (`n008_m3_anisotropy_gepa`, 12 candidates + 3-seed validation):**
+  - **Honest partial miss (`>= 5×` NOT cleared):** Best 3-seed mean reached **`4.19× ± 0.35`** on `graph_reachability` (`h3 gepa`, `94.47%` acc) and **`3.01× ± 0.21`** on `S_5` (peak single candidate `4.69×` at `cw=0.5, ow=0.1` with accuracy drop to `37.1%`).
+  - **Exact guardrail triggered:** Every `h3` run pinned **`max c||x||^2 = 0.9950`** in both FP32 and FP16 against the Poincaré boundary guard. Per plan, queue a **Lorentz-model** hyperbolic variant for Stage 3.
+  - **Positive side discovery:** Adding `cw=0.05` contraction regularization lifted `s2` on `S_5` (`58.72% → 60.94%`, edging `real` `60.55%`) and improved `h3` `6×6` Othello MSE (`0.0392 → 0.0359`).
+- **`M3.2` Deeper `S_5` + NegEig (`β ∈ (0, 2]`) + JFB + `8×8` Othello MCTS (`n009_m3_s5_othello8`):**
+  - **Big win (`S2NegEigCore`):** Householder reflection gate `β = 2σ(·) ∈ (0, 2]` (0 extra state bytes) closed the `S_5` gap:
+    - `K=12`: `s2_base` `62.25%` → **`s2_negeig` `66.23%`** (beats `real` `66.06%`).
+    - `K=16`: `s2_base` `61.95%` → **`s2_negeig` `65.54%`** (`+3.59 pp`, vs `real` `67.00%`).
+  - **Trade-off (`JFB` `k_grad=4`):** Cut VRAM (`24.9 → 19.9 MiB` at `K=16`) and grad norm (`12.82 → 4.19`), but dropped accuracy to `56.25%`.
+  - **Negative result (`SeqDeltaNet` on `S_5`):** Single-matrix linear `SeqDeltaNet` (`d_k=32`) sat near chance (`19.5–22.5%`) for both `β ∈ (0,1]` and `β ∈ (0,2]`; non-abelian `S_5` composition requires nonlinear/coupled updates rather than a single linear rank-1 delta rule.
+  - **`8×8` Othello MCTS (3 seeds, `36` H2H games + `18` vs Negamax-2):** `Helion-64k (h3)` hit `0.0631–0.0676` MSE (`87.8–88.7%` sign acc), **`180.1–186.9×` faster** (`B=1024`), **`32W / 2D / 2L` (`91.7%`)** H2H (`128` vs `16` sims), **`0` illegal moves**. *Honest caveat:* `Dense-19M` was noticeably undertrained on raw 64-square tokens in 400 steps (`0.4447–0.4714` MSE, `55.1–62.8%` sign acc) and scored `4/18` vs Negamax-2 (Helion `5/18`).
+
+## Gate 1 — Day-1 Core, Solis, & CPU Safety Trials (`n010`–`n012`)
+
+- **`G1-Core` (`n010_g1_core_trials`):**
+  - `S_5`: `real` `62.36%` > `s2` `61.15%` > `radial_dyt` `48.49%` > `rg_lru` `40.67%` > `lru_ring` `26.12%` ≈ `lru_naive` `25.94%`.
+  - **Negative result (short-context byte LM `V=256`, `seq_len=64`):** On this small repetitive English micro-corpus, `lru_naive` (`1.937` BPB) and `rg_lru` (`2.078`) outperformed `lru_ring` (`2.242`) and `lru_ring_rho1` (`2.296`). Small-phase ring init and Rho-1 filtering need longer/noisier natural corpora rather than short repetitive 64-byte strings.
+- **`G1-Solis` (`n011_g1_solis_trials`):**
+  - **GDN-2 Chunkwise WY (`C=64`):** Exact parity **`max_err = 1.31e-06`**, **`71.5–84.2×` speedup** over sequential loop, `1.0000` long-horizon cosine recall.
+  - **MoM + MoRAM (`1,024` ch, `128 KiB` FP16 table, `384`-ch L2 LRU):** **`100.00%` top-1 routing**, `80.67%` recall, `109.0 µs/q`, **`82.2%` Zipf L2 hit rate** vs `29.4%` Uniform.
+  - **AlphaEdit FP64 rank-guard:** At `n_keep = 64/64`, **unguarded failed `100.0%`**; **guarded auto-split succeeded `100.0%` with `0.00e+00` drift**.
+- **`G1-Safety` (`n012_g1_safety_trials`, `0 MB` VRAM, CPU-only):**
+  - **`LSHBloom`:** `7,855 msgs/s`, **`0.00%` exact FN**, **`100.0%` near-dup catch**, **`100.0%` phrasing corrections passed**.
+  - **`LPM` vs Raw Surprise (Noisy-TV):** Raw admitted **`100.0%` noise** (`22.4%` learnable); `LPM` cut noise to **`31.8%`** and lifted learnable admissions to **`46.5%`**.
+  - **`AM-Sentry` Red-Team (`100` compaction-poisoning attacks):** Unprotected **`100.0%` ASR** → **`AM-Sentry` `0.0%` ASR**, **`100.0%` `OWNER` pass**, **`0.0` rollback diff**.

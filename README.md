@@ -13,6 +13,8 @@ Helion pins a tiny (`32 KiB` or `64 KiB`) Zero-RMSNorm looped spinor core in L1/
 - **`helion_f2_mitotic_kernel` (`48k_mitotic`: `32 KiB` core + `16 KiB` active L2 channel, 4 warps × 2 CTAs/SM):**
   - Single-pass `cp.async` staging of core + active channel into `49,152 B` SMEM; `48` regs, `0` spills.
 
+See [RESULTS.md](RESULTS.md) for the full `F1`–`F3`, Milestone 3, and Gate 1 tables, and [TRAINING_LOG.md](TRAINING_LOG.md) for chronological lab notes and negative results.
+
 ## Falsification Results (`F1`–`F3`, 3 Seeds Each on RTX 3090)
 
 | Suite | Metric / Comparison | Result | Status |
@@ -52,6 +54,14 @@ PYTHONPATH=. python3 benchmarks/f2_mitosis_bench.py
 
 # F3 equal-wall-clock & equal-joule showdown vs ~19M Dense Transformer
 PYTHONPATH=. python3 benchmarks/f3_showdown.py
+
+# Milestone 3 & Gate 1 research trials
+PYTHONPATH=. python3 benchmarks/m3_ncu_audit.py
+PYTHONPATH=. python3 benchmarks/m3_anisotropy_gepa.py
+PYTHONPATH=. python3 benchmarks/m3_s5_and_othello8.py
+PYTHONPATH=. python3 benchmarks/g1_core_trials.py
+PYTHONPATH=. python3 benchmarks/g1_solis_trials.py
+PYTHONPATH=. python3 benchmarks/g1_safety_trials.py
 ```
 
 ### Hardware Profiler Note (`ncu`)
@@ -60,5 +70,5 @@ Because `/proc/driver/nvidia/params` sets `RmProfilingAdminOnly: 1`, `ncu` count
 
 ```bash
 sudo /usr/local/cuda/bin/ncu --metrics lts__t_bytes.sum,dram__bytes.sum --csv \
-  python3 /home/superman66c/Helion/benchmarks/f1_ncu_target.py --variant s2 --tier 32k --K 16 --batch 16384
+  python3 benchmarks/f1_ncu_target.py --variant s2 --tier 32k --K 16 --batch 16384
 ```

@@ -46,26 +46,37 @@ class DenseOthelloTransformer(nn.Module):
         n_layers: int = 6,
         d_ff: int = 2048,
         out_dim: int = 1,
+        board_tokens: int = 36,
     ) -> None:
         super().__init__()
         self.d_model = d_model
+        self.board_tokens = board_tokens
+        self.meta_dim = max(0, 64 - board_tokens)
+        self.meta_tokens = 4 if self.meta_dim > 0 else 0
+        seq_len = board_tokens + self.meta_tokens
         self.cell_proj = nn.Linear(1, d_model)
-        self.meta_proj = nn.Linear(28, 4 * d_model)
-        self.pos_emb = nn.Parameter(torch.randn(1, 40, d_model) * 0.02)
+        self.meta_proj = nn.Linear(self.meta_dim, self.meta_tokens * d_model) if self.meta_dim > 0 else None
+        self.pos_emb = nn.Parameter(torch.randn(1, seq_len, d_model) * 0.02)
         self.blocks = nn.ModuleList([_TransformerBlock(d_model, n_heads, d_ff) for _ in range(n_layers)])
         self.ln_f = nn.LayerNorm(d_model)
         self.head = nn.Linear(d_model, out_dim)
 
     def forward(self, x64: torch.Tensor) -> torch.Tensor:
         b = x64.shape[0]
-        board = x64[:, :36].unsqueeze(-1)  # [B, 36, 1]
-        meta = x64[:, 36:]                 # [B, 28]
+        board = x64[:, : self.board_tokens].unsqueeze(-1)
         tok_board = self.cell_proj(board)
-        tok_meta = self.meta_proj(meta).view(b, 4, self.d_model)
-        x = torch.cat([tok_board, tok_meta], dim=1) + self.pos_emb
-        for blk in self.blocks:
-            x = blk(x)
-        pooled = self.ln_f(x[:, 36:, :].mean(dim=1))
+        if self.meta_proj is not None:
+            meta = x64[:, self.board_tokens :]
+            tok_meta = self.meta_proj(meta).view(b, self.meta_tokens, self.d_model)
+            x = torch.cat([tok_board, tok_meta], dim=1) + self.pos_emb
+            for blk in self.blocks:
+                x = blk(x)
+            pooled = self.ln_f(x[:, self.board_tokens :, :].mean(dim=1))
+        else:
+            x = tok_board + self.pos_emb
+            for blk in self.blocks:
+                x = blk(x)
+            pooled = self.ln_f(x.mean(dim=1))
         return self.head(pooled)
 
     def param_count(self) -> int:

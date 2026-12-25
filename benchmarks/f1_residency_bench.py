@@ -29,7 +29,7 @@ def _attempt_ncu(variant: str, tier: str, k_val: int, batch: int = 16384) -> dic
         "lts__t_bytes.sum,dram__bytes.sum",
         "--csv",
         "python3",
-        str(Path("benchmarks/f1_ncu_target.py").resolve()),
+        "benchmarks/f1_ncu_target.py",
         "--variant",
         variant,
         "--tier",

@@ -1,0 +1,96 @@
+{
+  "timestamp_utc": "2026-12-25T18:18:11.956476+00:00",
+  "seeds": [
+    42,
+    43,
+    44
+  ],
+  "s5_core_trials": {
+    "lru_ring": {
+      "params": 7088,
+      "acc_mean": 0.26123046875,
+      "acc_std": 0.002350183769237248,
+      "train_wall_s_mean": 1.808188169670757
+    },
+    "lru_naive": {
+      "params": 7088,
+      "acc_mean": 0.2594401041666667,
+      "acc_std": 0.0018087655249750055,
+      "train_wall_s_mean": 1.7587491499919754
+    },
+    "rg_lru": {
+      "params": 19621,
+      "acc_mean": 0.4066569010416667,
+      "acc_std": 0.0058094297843667795,
+      "train_wall_s_mean": 2.808504623011686
+    },
+    "radial_dyt": {
+      "params": 16032,
+      "acc_mean": 0.4849446614583333,
+      "acc_std": 0.013877174947768682,
+      "train_wall_s_mean": 2.2914925679991334
+    },
+    "s2": {
+      "params": 16384,
+      "acc_mean": 0.6114908854166666,
+      "acc_std": 0.0042019305479901,
+      "train_wall_s_mean": 3.2181695109951156
+    },
+    "real": {
+      "params": 16384,
+      "acc_mean": 0.6236165364583334,
+      "acc_std": 0.01137694148261803,
+      "train_wall_s_mean": 2.2849098253354896
+    }
+  },
+  "ar_byte_lm_trials": {
+    "lru_ring_ar": {
+      "core_kind": "lru_ring",
+      "use_rho1": false,
+      "val_bpb_by_epoch": [
+        3.4975,
+        2.6411,
+        2.407,
+        2.2416
+      ],
+      "best_val_bpb": 2.2416,
+      "best_epoch": 4
+    },
+    "lru_naive_ar": {
+      "core_kind": "lru_naive",
+      "use_rho1": false,
+      "val_bpb_by_epoch": [
+        3.7069,
+        2.4493,
+        2.1351,
+        1.9366
+      ],
+      "best_val_bpb": 1.9366,
+      "best_epoch": 4
+    },
+    "rg_lru_ar": {
+      "core_kind": "rg_lru",
+      "use_rho1": false,
+      "val_bpb_by_epoch": [
+        3.6286,
+        2.5753,
+        2.3066,
+        2.0777
+      ],
+      "best_val_bpb": 2.0777,
+      "best_epoch": 4
+    },
+    "lru_ring_rho1": {
+      "core_kind": "lru_ring",
+      "use_rho1": true,
+      "val_bpb_by_epoch": [
+        3.4686,
+        2.6435,
+        2.4343,
+        2.2961
+      ],
+      "best_val_bpb": 2.2961,
+      "best_epoch": 4
+    }
+  }
+}

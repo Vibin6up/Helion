@@ -6,7 +6,7 @@
 **Target Hardware:** NVIDIA RTX 3090 (`SM_86`, Ampere GA102: `82` SMs, `128 KiB` L1/SMEM per SM, `256 KiB` register file per SM, `6 MiB` L2, `936 GB/s` GDDR6X)  
 **Target Session:** Fable / Claude Code (CUDA/Triton kernel + benchmarks) & Astra (math/falsification audit)  
 **Core Thesis:** **Helion** is a tiny (`32–64 KiB`) **Zero-RMSNorm complex `(ω, γ)` looped spinor core** pinned inside L1/Shared Memory that achieves dramatic wall-clock and joule speedups by running `K` reasoning iterations purely in registers without touching L2 or HBM. To **grow through experience over time** without breaking L1 residency, experience accumulates horizontally in an **L2-resident Solis `AutoMitosis` bank** (`<= 4–6 MiB`), paging only the active `8–16 KiB` specialist channel into SMEM once per episode/query.  
-**Safety Boundaries:** Do **not** disturb live `Seppia`/`Strata`/`Hermes` services, GPU power caps (`275 W`), system drivers, or immutable `Vibin6up/Solis` anchors.
+**Safety Boundaries:** Do **not** disturb live host services, GPU power caps (`275 W`), system drivers, or immutable `Vibin6up/Solis` anchors.
 
 ---
 

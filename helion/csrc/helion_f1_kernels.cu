@@ -792,3 +792,96 @@ extern "C" int helion_f2_mitotic_launch(
 extern "C" const char* helion_cuda_error_string(int code) {
     return cudaGetErrorString(static_cast<cudaError_t>(code));
 }
+
+// Host-only SM_86 occupancy and resource attribute query (zero device kernel changes).
+// family: 0=f1, 1=f2_mitotic; variant: 0=s2, 1=h3, 2=real; tier_bytes: 32768|65536|49152
+template <typename KernelFn>
+static int query_one_kernel(
+    KernelFn kernel,
+    int block_threads,
+    int dyn_smem_bytes,
+    int* out_regs,
+    int* out_static_smem,
+    int* out_local_bytes,
+    int* out_max_blocks_per_sm,
+    int* out_block_threads
+) {
+    if (dyn_smem_bytes > 49152) {
+        cudaError_t attr_err = cudaFuncSetAttribute(
+            kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, dyn_smem_bytes
+        );
+        if (attr_err != cudaSuccess) {
+            return static_cast<int>(attr_err);
+        }
+    } else if (dyn_smem_bytes == kMitoticTotalSmem) {
+        cudaError_t attr_err = cudaFuncSetAttribute(
+            kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, kMitoticTotalSmem
+        );
+        if (attr_err != cudaSuccess) {
+            return static_cast<int>(attr_err);
+        }
+    }
+    cudaFuncAttributes attrs{};
+    cudaError_t err = cudaFuncGetAttributes(&attrs, kernel);
+    if (err != cudaSuccess) {
+        return static_cast<int>(err);
+    }
+    int max_blocks = 0;
+    err = cudaOccupancyMaxActiveBlocksPerMultiprocessor(&max_blocks, kernel, block_threads, dyn_smem_bytes);
+    if (err != cudaSuccess) {
+        return static_cast<int>(err);
+    }
+    *out_regs = static_cast<int>(attrs.numRegs);
+    *out_static_smem = static_cast<int>(attrs.sharedSizeBytes);
+    *out_local_bytes = static_cast<int>(attrs.localSizeBytes);
+    *out_max_blocks_per_sm = max_blocks;
+    *out_block_threads = block_threads;
+    return 0;
+}
+
+extern "C" int helion_query_kernel_attrs(
+    int family,
+    int variant,
+    int tier_bytes,
+    int* out_regs,
+    int* out_static_smem,
+    int* out_local_bytes,
+    int* out_max_blocks_per_sm,
+    int* out_block_threads
+) {
+    if (family == 0 && tier_bytes == 32768) {
+        switch (variant) {
+            case kVariantS2:
+                return query_one_kernel(helion_f1_persistent_kernel<32, 64, 8, false, 32768, kVariantS2, 4>, 128, 32768, out_regs, out_static_smem, out_local_bytes, out_max_blocks_per_sm, out_block_threads);
+            case kVariantH3:
+                return query_one_kernel(helion_f1_persistent_kernel<32, 64, 8, false, 32768, kVariantH3, 4>, 128, 32768, out_regs, out_static_smem, out_local_bytes, out_max_blocks_per_sm, out_block_threads);
+            case kVariantReal:
+                return query_one_kernel(helion_f1_persistent_kernel<32, 64, 8, false, 32768, kVariantReal, 4>, 128, 32768, out_regs, out_static_smem, out_local_bytes, out_max_blocks_per_sm, out_block_threads);
+            default:
+                return -1;
+        }
+    } else if (family == 0 && tier_bytes == 65536) {
+        switch (variant) {
+            case kVariantS2:
+                return query_one_kernel(helion_f1_persistent_kernel<48, 64, 16, true, 65536, kVariantS2, 8>, 256, 65536, out_regs, out_static_smem, out_local_bytes, out_max_blocks_per_sm, out_block_threads);
+            case kVariantH3:
+                return query_one_kernel(helion_f1_persistent_kernel<48, 64, 16, true, 65536, kVariantH3, 8>, 256, 65536, out_regs, out_static_smem, out_local_bytes, out_max_blocks_per_sm, out_block_threads);
+            case kVariantReal:
+                return query_one_kernel(helion_f1_persistent_kernel<48, 64, 16, true, 65536, kVariantReal, 8>, 256, 65536, out_regs, out_static_smem, out_local_bytes, out_max_blocks_per_sm, out_block_threads);
+            default:
+                return -2;
+        }
+    } else if (family == 1) {
+        switch (variant) {
+            case kVariantS2:
+                return query_one_kernel(helion_f2_mitotic_kernel<kVariantS2>, 128, kMitoticTotalSmem, out_regs, out_static_smem, out_local_bytes, out_max_blocks_per_sm, out_block_threads);
+            case kVariantH3:
+                return query_one_kernel(helion_f2_mitotic_kernel<kVariantH3>, 128, kMitoticTotalSmem, out_regs, out_static_smem, out_local_bytes, out_max_blocks_per_sm, out_block_threads);
+            case kVariantReal:
+                return query_one_kernel(helion_f2_mitotic_kernel<kVariantReal>, 128, kMitoticTotalSmem, out_regs, out_static_smem, out_local_bytes, out_max_blocks_per_sm, out_block_threads);
+            default:
+                return -3;
+        }
+    }
+    return -4;
+}

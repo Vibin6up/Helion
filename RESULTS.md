@@ -1,0 +1,38 @@
+# Helion × Solis Benchmark Results Summary
+
+All results recorded across **3 seeds (`42, 43, 44`)** on NVIDIA RTX 3090 (`SM_86`, `275 W` cap). Every number traces directly to JSON artifacts in `results/` and immutable nodes in `experiments/dag.jsonl`. Uncollected privileged `ncu` counters are explicitly recorded as `null`.
+
+## 1. Milestone 1–2 (`F1`–`F3` Falsification Suite)
+
+| Test | Node / Artifact | Headline Result | Verdict |
+| :--- | :--- | :--- | :--- |
+| **`F1-v2` Speed & Energy** (`64k`, `K=16`) | `n003_f1_v2_residency` (`results/f1/residency_bench_v2.json`) | `s2`: **`4.23M/s` (`1.31×`, `-22.3%` µJ/ev)**; `h3`: **`3.87M/s` (`1.20×`, `-18.4%` µJ/ev)**; `real`: `3.22M/s` | **PASS** |
+| **`F1-v2` Quality** (`64k`, `K=8`, `2k` steps) | `n004_f1_v2_shootout` (`results/f1/f1_shootout_v2.json`) | Graph: **`h3` `94.54%`** > `real` `94.20%`; Othello: **`h3` `0.0358` MSE** < `real` `0.0389` (`32k h3` `0.0321`); `S_5`: `real` `66.79%` > `s2` `65.86%` > `h3` `64.76%` | **MIXED** (`h3` wins 2/3 + speed/J) |
+| **`F2-2A` L2 Scaling** (`1 → 256 × 16 KiB`) | `n005_f2_mitosis` (`results/f2/f2_mitosis.json`) | `C=1`: `19.06M/s`; `C=64`: `19.05M/s` (`+0.03%`); `C=256` (`4 MiB`): **`18.97M/s` (`+0.44%`)** | **PASS** |
+| **`F2-2B` Continual Worlds** (`256` dom) | `n005_f2_mitosis` (`results/f2/f2_mitosis.json`) | **`100.00%`** top-1 / recall / post-`0o600` restart; rectify drift **`5.55e-16`**; `R3`: `19.51%`; `R5` `dom0`: `6.25%`; sleep rollback diff **`0.0`** | **PASS** |
+| **`F2-2C` Anisotropy** (`arXiv:2612.10343`) | `n005_f2_mitosis` (`results/f2/f2_mitosis.json`) | `h3`: `2.50×`, `s2`: `1.16×`, `real`: `0.98×` (target `>= 5×`) | **PARTIAL** |
+| **`F3-A` `6×6` Othello vs `18.97M` Dense** | `n006_f3_showdown` (`results/f3/f3_showdown.json`) | **`157.9×` faster** (`B=2048`), **`215.0×` energy efficiency** (`33.0` vs `7,952.7 µJ/ev` seed 42), H2H **`47W / 1D / 12L` (`79.2%`)**, vs NM-2 **`14/30`** vs `8/30` | **PASS** |
+| **`F3-B` Unseen-Rule (`50 ms` budget)** | `n006_f3_showdown` (`results/f3/f3_showdown.json`) | Helion `AutoMitosis` (`0.70 ms`): **`97.9%` / `100.0%` anchor**; Dense-19M (`10` steps): `38.5%` / `52.1% → 27.1%` | **PASS** |
+
+## 2. Milestone 3 (Research Lock-In)
+
+| Test | Node / Artifact | Headline Result | Verdict |
+| :--- | :--- | :--- | :--- |
+| **`M3.3` `SM_86` Occupancy Audit** | `n007_m3_ncu_audit` (`results/m3/m3_ncu_audit.json`) | 9/9 kernels `0B` local/spill, `<= 64 KiB` SMEM (`32k`: `12/48` warps/SM; `64k`/`48k`: `8/48`); L2 ceiling **`384 × 16 KiB` ch**; `ncu` blocked (`null`, ingestor ready) | **PARTIAL** (needs `sudo ncu`) |
+| **`M3.1` GEPA Anisotropy Search** | `n008_m3_anisotropy_gepa` (`results/m3/m3_anisotropy_gepa.json`) | Graph `h3` GEPA: **`4.19× ± 0.35`** (`94.47%`); `S_5` `h3` GEPA: **`3.01× ± 0.21`** (peak cand `4.69×` @ `37.1%` acc); `max c||x||^2 = 0.9950` boundary hit (queue **Lorentz** for Stage 3) | **PARTIAL** (boundary hit) |
+| **`M3.2-A` `S_5` `K=12,16` + NegEig** | `n009_m3_s5_othello8` (`results/m3/m3_s5_othello8.json`) | `K=12`: `s2_base` `62.25%` → **`s2_negeig` `66.23%`** (beats `real` `66.06%`); `K=16`: `61.95%` → **`65.54%`** (`real` `67.00%`); `JFB` cuts VRAM `24.9 → 19.9 MiB` (`56.25%` acc) | **PASS** (NegEig closes gap) |
+| **`M3.2-A2` `SeqDeltaNet` `β∈(0,2]`** | `n009_m3_s5_othello8` (`results/m3/m3_s5_othello8.json`) | `L=8`: `22.49%` vs `22.34%`; `L=16`: `19.51%` vs `19.46%` | **NEGATIVE** (linear rank-1 fails `S_5`) |
+| **`M3.2-B` `8×8` Othello MCTS** | `n009_m3_s5_othello8` (`results/m3/m3_s5_othello8.json`) | **`180–187×` faster** (`B=1024`), H2H **`32W / 2D / 2L` (`91.7%`)** (`128` vs `16` sims), **`0` illegal moves**, vs NM-2 `5/18` vs `4/18` (caveat: Dense undertrained @ 400 steps) | **PASS** (`0` illegal) |
+
+## 3. Gate 1 (Day-1 Core, Solis, & CPU Safety Trials)
+
+| Test | Node / Artifact | Headline Result | Verdict |
+| :--- | :--- | :--- | :--- |
+| **`G1-Core A` (`S_5`, 3 seeds)** | `n010_g1_core_trials` (`results/g1/g1_core_trials.json`) | `real` `62.36%` > `s2` `61.15%` > `radial_dyt` `48.49%` > `rg_lru` `40.67%` > `lru_ring` `26.12%` ≈ `lru_naive` `25.94%` | **INFORMATIVE** (`s2` beats diagonal cores) |
+| **`G1-Core B` (Byte LM `V=256`)** | `n010_g1_core_trials` (`results/g1/g1_core_trials.json`) | Best BPB: `lru_naive` **`1.937`**, `rg_lru` `2.078`, `lru_ring` `2.242`, `lru_ring_rho1` `2.296` | **NEGATIVE** (short corpus) |
+| **`G1-Solis A` (GDN-2 WY `C=64`)** | `n011_g1_solis_trials` (`results/g1/g1_solis_trials.json`) | `max_err =` **`1.31e-06`**, **`71.5–84.2×` speedup** over seq, recall cos **`1.0000`** | **PASS** |
+| **`G1-Solis B` (MoM+MoRAM `1,024` ch)** | `n011_g1_solis_trials` (`results/g1/g1_solis_trials.json`) | `128 KiB` table, **`100.00%`** top-1, `80.67%` recall, `109.0 µs/q`, Zipf L2 hit **`82.2%`** (Uniform `29.4%`) | **PASS** |
+| **`G1-Solis C` (AlphaEdit rank-guard)** | `n011_g1_solis_trials` (`results/g1/g1_solis_trials.json`) | `n_keep=64/64`: unguarded fail **`100.0%`** → guarded pre-split **`100.0%` ok**, drift **`0.00e+00`** | **PASS** |
+| **`G1-Safety A` (`LSHBloom`, 0 MB VRAM)** | `n012_g1_safety_trials` (`results/g1/g1_safety_trials.json`) | `7,855 msgs/s`, **`0.00%` exact FN**, **`100.0%` near-dup catch**, **`100.0%` corrections passed** | **PASS** |
+| **`G1-Safety B` (`LPM` Noisy-TV)** | `n012_g1_safety_trials` (`results/g1/g1_safety_trials.json`) | Raw surprise admits `100.0%` noise (`22.4%` learn); **`LPM` cuts noise to `31.8%`** (`46.5%` learn) | **PASS** |
+| **`G1-Safety C` (`AM-Sentry` red-team)** | `n012_g1_safety_trials` (`results/g1/g1_safety_trials.json`) | 100 attacks: unprotected `100.0%` ASR → **`AM-Sentry` `0.0%` ASR**, **`100.0%` `OWNER` pass**, **`0.0` rollback diff** | **PASS** |

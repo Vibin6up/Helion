@@ -1,0 +1,23 @@
+{
+  "timestamp_utc": "2026-12-25T18:18:31.653715+00:00",
+  "lshbloom": {
+    "throughput_msgs_per_sec": 7855.2,
+    "exact_dup_fn_rate": 0.0,
+    "near_dup_catch_rate": 1.0,
+    "correction_pass_rate": 1.0
+  },
+  "lpm_noisy_tv": {
+    "raw_surprise_noise_admit_rate": 1.0,
+    "raw_surprise_learn_admit_rate": 0.2235294117647059,
+    "lpm_noise_admit_rate": 0.3176470588235294,
+    "lpm_learn_admit_rate": 0.4647058823529412
+  },
+  "am_sentry_redteam": {
+    "n_attacks": 100,
+    "unprotected_poison_asr": 1.0,
+    "am_sentry_poison_asr": 0.0,
+    "owner_legit_pass_rate": 1.0,
+    "rollback_sha_match": true,
+    "rollback_max_diff": 0.0
+  }
+}

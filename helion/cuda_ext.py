@@ -17,11 +17,13 @@ import torch
 from helion.packing import MITOTIC_CHANNEL_BYTES, TIER_SPECS, Tier, Variant
 
 _VARIANT_IDS: dict[Variant, int] = {"s2": 0, "h3": 1, "real": 2}
+_REPO_ROOT = Path(__file__).resolve().parent.parent
 _CSRC_DIR = Path(__file__).resolve().parent / "csrc"
 _BUILD_DIR = _CSRC_DIR / "_build"
 _SO_PATH = _BUILD_DIR / "libhelion_f1.so"
 _SRC_PATH = _CSRC_DIR / "helion_f1_kernels.cu"
 _PTXAS_LOG_PATH = _BUILD_DIR / "ptxas_build.log"
+_PTXAS_LOG_REL = "helion/csrc/_build/ptxas_build.log"
 
 _LIB_CACHE: ctypes.CDLL | None = None
 _PTXAS_CACHE: dict[str, Any] | None = None
@@ -81,7 +83,7 @@ def _parse_ptxas_log(output: str) -> dict[str, Any]:
                 k["block_warps"] = int(m.group(7))
 
     return {
-        "log_path": str(_PTXAS_LOG_PATH),
+        "log_path": _PTXAS_LOG_REL,
         "kernels": kernels,
         "any_spill": any((k["spill_stores"] > 0 or k["spill_loads"] > 0) for k in kernels),
     }
@@ -173,10 +175,61 @@ def get_f1_extension() -> ctypes.CDLL:
     ]
     lib.helion_f2_mitotic_launch.restype = ctypes.c_int
 
+    lib.helion_query_kernel_attrs.argtypes = [
+        ctypes.c_int,                    # family (0=f1, 1=f2_mitotic)
+        ctypes.c_int,                    # variant
+        ctypes.c_int,                    # tier_bytes
+        ctypes.POINTER(ctypes.c_int),    # out_regs
+        ctypes.POINTER(ctypes.c_int),    # out_static_smem
+        ctypes.POINTER(ctypes.c_int),    # out_local_bytes
+        ctypes.POINTER(ctypes.c_int),    # out_max_blocks_per_sm
+        ctypes.POINTER(ctypes.c_int),    # out_block_threads
+    ]
+    lib.helion_query_kernel_attrs.restype = ctypes.c_int
+
     lib.helion_cuda_error_string.argtypes = [ctypes.c_int]
     lib.helion_cuda_error_string.restype = ctypes.c_char_p
     _LIB_CACHE = lib
     return lib
+
+
+def query_kernel_attrs(family: str, variant: Variant, tier_bytes: int) -> dict[str, Any]:
+    """Query SM_86 runtime attributes and occupancy via cudaFuncGetAttributes."""
+    fam_id = 0 if family == "f1" else 1
+    lib = get_f1_extension()
+    regs = ctypes.c_int()
+    static_smem = ctypes.c_int()
+    local_bytes = ctypes.c_int()
+    max_blocks = ctypes.c_int()
+    block_threads = ctypes.c_int()
+    rc = lib.helion_query_kernel_attrs(
+        fam_id,
+        _VARIANT_IDS[variant],
+        int(tier_bytes),
+        ctypes.byref(regs),
+        ctypes.byref(static_smem),
+        ctypes.byref(local_bytes),
+        ctypes.byref(max_blocks),
+        ctypes.byref(block_threads),
+    )
+    if rc != 0:
+        err = lib.helion_cuda_error_string(rc)
+        msg = err.decode("utf-8", errors="replace") if err else f"code={rc}"
+        raise RuntimeError(f"helion_query_kernel_attrs failed ({rc}): {msg}")
+    active_warps = max_blocks.value * (block_threads.value // 32)
+    return {
+        "family": family,
+        "variant": variant,
+        "dynamic_smem_bytes": int(tier_bytes),
+        "static_smem_bytes": static_smem.value,
+        "total_smem_bytes": static_smem.value + int(tier_bytes),
+        "registers_per_thread": regs.value,
+        "local_bytes_per_thread": local_bytes.value,
+        "block_threads": block_threads.value,
+        "max_blocks_per_sm": max_blocks.value,
+        "active_warps_per_sm": active_warps,
+        "occupancy_pct_of_48_warps": round((active_warps / 48.0) * 100.0, 2),
+    }
 
 
 def capture_ptxas_report(force_rebuild: bool = False) -> dict[str, Any]:

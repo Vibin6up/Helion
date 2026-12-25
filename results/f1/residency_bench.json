@@ -14,7 +14,7 @@
     16
   ],
   "ptxas_any_spill": false,
-  "ptxas_log_path": "/home/superman66c/Helion/helion/csrc/_build/ptxas_build.log",
+  "ptxas_log_path": "helion/csrc/_build/ptxas_build.log",
   "records": [
     {
       "tier": "32k",
@@ -647,7 +647,7 @@
       "error": "ERR_NVGPUCTRPERM",
       "lts__t_bytes.sum": null,
       "dram__bytes.sum": null,
-      "cmd": "sudo /usr/local/cuda/bin/ncu --metrics lts__t_bytes.sum,dram__bytes.sum --csv python3 /home/superman66c/Helion/benchmarks/f1_ncu_target.py --variant s2 --tier 32k --K 16 --batch 16384"
+      "cmd": "sudo /usr/local/cuda/bin/ncu --metrics lts__t_bytes.sum,dram__bytes.sum --csv python3 benchmarks/f1_ncu_target.py --variant s2 --tier 32k --K 16 --batch 16384"
     }
   }
 }
