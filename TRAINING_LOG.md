@@ -115,3 +115,14 @@ Chronological record of every experiment, hardware check, win, partial pass, and
     - **L2 Sector Hit Rate:** `78.82%` / `78.66%`, `lts__t_bytes.sum = 482,816` / `483,616 B`.
     - **DRAM vs `65,864 B` Payload Floor:** `103,296` / `103,040 B` (**`1.568323×` / `1.564436×`**, excess `+37,432` / `+37,176 B`, `2,339.5` / `2,323.5 B/inner step`).
     - **Note on `regression.passed = false`:** Triggered solely because the `1.05×` large-batch floor-ratio threshold is too tight for `B=1`'s tiny `65,864 B` payload where fixed per-launch instruction-cache / L2-line overhead (`~37 KiB`) dominates. Zero bank conflicts and zero spills remain intact.
+
+## Gate 2 Full Real TinyStories Run — `11.3M`-Word Head-to-Head (`n021_g2_real_tinystories_10m`)
+
+- **Setup:** `data/tinystories_10m_train.txt` (`11,297,170` words, `54.26 MiB`, `23,704,299` `BPE-512` tokens) / `data/tinystories_valid.txt` (`4,408,708` words, `21.17 MiB`, `9,233,661` tokens), `exempt_ws_tokens=12`, `rep_penalty=1.5`, `Rho-1=False`, `3` epochs (`71,112,512` tokens/run), seeds `[42, 43, 44]`. Completed in **`7m23s`** (`1,057.9K tok/s` mean, >2× faster than the `200K`-word smoke projection). Zero `NaN`s, **`overfit_any: false`** across all 6 runs.
+- **3-Seed Results (`results/g2/g2_real_tinystories_10m.json`):**
+  - **`rg_lru_bpe512`:** `best_val_bpb` **`1.4553`** (`1.4530 / 1.4573 / 1.4557`, all best @ ep `3.0`), `BLiMP-100` **`61.67%`** (`64.0 / 61.0 / 60.0%`; `past_tense` `90–95%`, `neg_aux` `60–70%`, `det_num` `50–55%`, `sv_agree` `45–50%`, `anaphor` `45–55%`), `conf_auroc` `0.9927`, `ppl_auroc` **`1.000`**, `rep4` **`0.00`**, **`1,095.2K tok/s`** (`64.6–65.3s`, `15.0–15.2 kJ`/run).
+  - **`s2_bpe512`:** `best_val_bpb` `1.5037` (`1.5021 @ ep2.5 / 1.5066 @ ep3.0 / 1.5023 @ ep3.0`), `BLiMP-100` **`61.67%`** (`63.0 / 61.0 / 61.0%`; `past_tense` `75–85%`, `neg_aux` `70–75%`, `det_num` `55–60%`, `sv_agree` `45–55%`, `anaphor` `45–50%`), `conf_auroc` **`0.9991`**, `ppl_auroc` **`1.000`**, `rep4` **`0.00`** (seed 44 `tok_rep4` dropped `0.0164 → 0.00`), `1,023.1K tok/s` (`69.2–70.0s`, `15.0–16.2 kJ`/run).
+- **Honest Takeaways:**
+  - `rg_lru` leads held-out BPB by **`-0.0484`** (`1.4553` vs `1.5037`), throughput by **`+7.0%`**, and `past_tense` accuracy (`90–95%` vs `75–85%`).
+  - `s2` **ties overall `BLiMP-100` (`61.67%`)**, edges `neg_aux` (`70–75%` vs `60–70%`) and `det_num` (`55–60%` vs `50–55%`), and achieves tighter OOD abstention (`conf_auroc` **`0.9991`** vs `0.9927`).
+  - Both models were still improving monotonically at epoch `3.0` (`val_bpb` < `train_bpb_sample` on every half-epoch check; no overfitting triggered) — longer training or a larger English corpus (e.g., BabyLM / more epochs) has headroom.

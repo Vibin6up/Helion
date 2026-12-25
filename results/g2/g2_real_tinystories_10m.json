@@ -1,0 +1,434 @@
+{
+  "timestamp_utc": "2026-12-25T20:04:09.096674+00:00",
+  "corpus": {
+    "source": "tinystories_10m_train.txt+tinystories_valid.txt",
+    "train_words": 11297170,
+    "val_words": 4408708,
+    "train_bytes": 56898270,
+    "val_bytes": 22198075
+  },
+  "seeds": [
+    42,
+    43,
+    44
+  ],
+  "epochs": 3,
+  "rho1_enabled": false,
+  "whitespace_exempt_rep_penalty": true,
+  "eta_projection": {
+    "measured_mean_tokens_per_sec": 1057889.1,
+    "measured_bpe_tokens_per_word": 2.098,
+    "est_10m_words_1model_3ep_1seed_min": 0.99,
+    "est_10m_words_s2_vs_rglru_3ep_3seeds_min": 5.95
+  },
+  "results": {
+    "s2_bpe512": {
+      "vocab_size": 512,
+      "core_kind": "s2",
+      "best_val_bpb_mean": 1.5037,
+      "blimp_acc_mean": 0.6167,
+      "conformal_auroc_mean": 0.9991,
+      "perplexity_auroc_mean": 1.0,
+      "tokens_per_sec_mean": 1023111.8,
+      "tok_rep4_pen_1_5_ws_exempt_mean": 0.0,
+      "word_rep4_pen_1_5_ws_exempt_mean": 0.0,
+      "overfit_any": false,
+      "sample_seed0": "keeper. He said they not creams and noisy box felt got just lived happily for her mom asked his table became best friends had to strawnon the in it house with sm",
+      "runs": [
+        {
+          "seed": 42,
+          "history": [
+            {
+              "epoch": 0.5,
+              "val_bpb": 1.6416,
+              "train_bpb_sample": 1.6546,
+              "blimp_acc": 0.63
+            },
+            {
+              "epoch": 1.0,
+              "val_bpb": 1.5686,
+              "train_bpb_sample": 1.5812,
+              "blimp_acc": 0.62
+            },
+            {
+              "epoch": 1.5,
+              "val_bpb": 1.5289,
+              "train_bpb_sample": 1.5393,
+              "blimp_acc": 0.63
+            },
+            {
+              "epoch": 2.0,
+              "val_bpb": 1.5217,
+              "train_bpb_sample": 1.5299,
+              "blimp_acc": 0.63
+            },
+            {
+              "epoch": 2.5,
+              "val_bpb": 1.5021,
+              "train_bpb_sample": 1.5117,
+              "blimp_acc": 0.63
+            },
+            {
+              "epoch": 3.0,
+              "val_bpb": 1.5025,
+              "train_bpb_sample": 1.5076,
+              "blimp_acc": 0.62
+            }
+          ],
+          "best_val_bpb": 1.5021,
+          "best_epoch": 2.5,
+          "overfit_watch_triggered": false,
+          "blimp_acc": 0.63,
+          "blimp_cats": {
+            "sv_agree": 0.45,
+            "det_num": 0.6,
+            "past_tense": 0.85,
+            "anaphor": 0.5,
+            "neg_aux": 0.75
+          },
+          "tok_rep4_pen_1_0": 0.0,
+          "tok_rep4_pen_1_5_ws_exempt": 0.0,
+          "word_rep4_pen_1_0": 0.0,
+          "word_rep4_pen_1_5_ws_exempt": 0.0,
+          "conformal_auroc": 1.0,
+          "perplexity_auroc": 1.0,
+          "tokens_processed": 71112512,
+          "tokens_per_sec": 1028270.9,
+          "train_wall_s": 69.16,
+          "train_joules": 14986.593,
+          "sample_text": "keeper. He said they not creams and noisy box felt got just lived happily for her mom asked his table became best friends had to strawnon the in it house with sm"
+        },
+        {
+          "seed": 43,
+          "history": [
+            {
+              "epoch": 0.5,
+              "val_bpb": 1.6381,
+              "train_bpb_sample": 1.6494,
+              "blimp_acc": 0.57
+            },
+            {
+              "epoch": 1.0,
+              "val_bpb": 1.575,
+              "train_bpb_sample": 1.5806,
+              "blimp_acc": 0.58
+            },
+            {
+              "epoch": 1.5,
+              "val_bpb": 1.5366,
+              "train_bpb_sample": 1.5407,
+              "blimp_acc": 0.58
+            },
+            {
+              "epoch": 2.0,
+              "val_bpb": 1.5283,
+              "train_bpb_sample": 1.5338,
+              "blimp_acc": 0.63
+            },
+            {
+              "epoch": 2.5,
+              "val_bpb": 1.5096,
+              "train_bpb_sample": 1.5152,
+              "blimp_acc": 0.6
+            },
+            {
+              "epoch": 3.0,
+              "val_bpb": 1.5066,
+              "train_bpb_sample": 1.5115,
+              "blimp_acc": 0.61
+            }
+          ],
+          "best_val_bpb": 1.5066,
+          "best_epoch": 3.0,
+          "overfit_watch_triggered": false,
+          "blimp_acc": 0.61,
+          "blimp_cats": {
+            "sv_agree": 0.55,
+            "det_num": 0.55,
+            "past_tense": 0.75,
+            "anaphor": 0.5,
+            "neg_aux": 0.7
+          },
+          "tok_rep4_pen_1_0": 0.0,
+          "tok_rep4_pen_1_5_ws_exempt": 0.0,
+          "word_rep4_pen_1_0": 0.0,
+          "word_rep4_pen_1_5_ws_exempt": 0.0,
+          "conformal_auroc": 1.0,
+          "perplexity_auroc": 1.0,
+          "tokens_processed": 71112512,
+          "tokens_per_sec": 1016242.0,
+          "train_wall_s": 69.98,
+          "train_joules": 16068.844,
+          "sample_text": "voice.\n\n\n\nOne day at the box of practinking and played with its made food for his friend Tom share snundy went back to play in your owl.\" Jened that was not still a"
+        },
+        {
+          "seed": 44,
+          "history": [
+            {
+              "epoch": 0.5,
+              "val_bpb": 1.6304,
+              "train_bpb_sample": 1.6458,
+              "blimp_acc": 0.6
+            },
+            {
+              "epoch": 1.0,
+              "val_bpb": 1.569,
+              "train_bpb_sample": 1.5856,
+              "blimp_acc": 0.6
+            },
+            {
+              "epoch": 1.5,
+              "val_bpb": 1.5267,
+              "train_bpb_sample": 1.5393,
+              "blimp_acc": 0.59
+            },
+            {
+              "epoch": 2.0,
+              "val_bpb": 1.5223,
+              "train_bpb_sample": 1.5319,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 2.5,
+              "val_bpb": 1.504,
+              "train_bpb_sample": 1.5129,
+              "blimp_acc": 0.59
+            },
+            {
+              "epoch": 3.0,
+              "val_bpb": 1.5023,
+              "train_bpb_sample": 1.5104,
+              "blimp_acc": 0.61
+            }
+          ],
+          "best_val_bpb": 1.5023,
+          "best_epoch": 3.0,
+          "overfit_watch_triggered": false,
+          "blimp_acc": 0.61,
+          "blimp_cats": {
+            "sv_agree": 0.5,
+            "det_num": 0.55,
+            "past_tense": 0.85,
+            "anaphor": 0.45,
+            "neg_aux": 0.7
+          },
+          "tok_rep4_pen_1_0": 0.0164,
+          "tok_rep4_pen_1_5_ws_exempt": 0.0,
+          "word_rep4_pen_1_0": 0.0,
+          "word_rep4_pen_1_5_ws_exempt": 0.0,
+          "conformal_auroc": 0.9972,
+          "perplexity_auroc": 1.0,
+          "tokens_processed": 71112512,
+          "tokens_per_sec": 1024822.4,
+          "train_wall_s": 69.39,
+          "train_joules": 16200.747,
+          "sample_text": "keep it. The bird fix his grocked inside the loud that he had a talking to have play with them at all thisare safle eat on eneter always ready pictub"
+        }
+      ]
+    },
+    "rg_lru_bpe512": {
+      "vocab_size": 512,
+      "core_kind": "rg_lru",
+      "best_val_bpb_mean": 1.4553,
+      "blimp_acc_mean": 0.6167,
+      "conformal_auroc_mean": 0.9927,
+      "perplexity_auroc_mean": 1.0,
+      "tokens_per_sec_mean": 1095164.9,
+      "tok_rep4_pen_1_5_ws_exempt_mean": 0.0,
+      "word_rep4_pen_1_5_ws_exempt_mean": 0.0,
+      "overfit_any": false,
+      "sample_seed0": "ouse.\n\n\n\nOne day they decided to go inside the box felt got jumping and had laughed as he could not became friends with his toy car for everyone down visit up, so she",
+      "runs": [
+        {
+          "seed": 42,
+          "history": [
+            {
+              "epoch": 0.5,
+              "val_bpb": 1.5866,
+              "train_bpb_sample": 1.5962,
+              "blimp_acc": 0.62
+            },
+            {
+              "epoch": 1.0,
+              "val_bpb": 1.5216,
+              "train_bpb_sample": 1.5293,
+              "blimp_acc": 0.62
+            },
+            {
+              "epoch": 1.5,
+              "val_bpb": 1.4806,
+              "train_bpb_sample": 1.4907,
+              "blimp_acc": 0.62
+            },
+            {
+              "epoch": 2.0,
+              "val_bpb": 1.4716,
+              "train_bpb_sample": 1.4844,
+              "blimp_acc": 0.62
+            },
+            {
+              "epoch": 2.5,
+              "val_bpb": 1.4532,
+              "train_bpb_sample": 1.4655,
+              "blimp_acc": 0.64
+            },
+            {
+              "epoch": 3.0,
+              "val_bpb": 1.453,
+              "train_bpb_sample": 1.4636,
+              "blimp_acc": 0.64
+            }
+          ],
+          "best_val_bpb": 1.453,
+          "best_epoch": 3.0,
+          "overfit_watch_triggered": false,
+          "blimp_acc": 0.64,
+          "blimp_cats": {
+            "sv_agree": 0.45,
+            "det_num": 0.55,
+            "past_tense": 0.95,
+            "anaphor": 0.55,
+            "neg_aux": 0.7
+          },
+          "tok_rep4_pen_1_0": 0.0,
+          "tok_rep4_pen_1_5_ws_exempt": 0.0,
+          "word_rep4_pen_1_0": 0.0,
+          "word_rep4_pen_1_5_ws_exempt": 0.0,
+          "conformal_auroc": 0.996,
+          "perplexity_auroc": 1.0,
+          "tokens_processed": 71112512,
+          "tokens_per_sec": 1094367.8,
+          "train_wall_s": 64.98,
+          "train_joules": 15117.917,
+          "sample_text": "ouse.\n\n\n\nOne day they decided to go inside the box felt got jumping and had laughed as he could not became friends with his toy car for everyone down visit up, so she"
+        },
+        {
+          "seed": 43,
+          "history": [
+            {
+              "epoch": 0.5,
+              "val_bpb": 1.5906,
+              "train_bpb_sample": 1.5952,
+              "blimp_acc": 0.59
+            },
+            {
+              "epoch": 1.0,
+              "val_bpb": 1.5232,
+              "train_bpb_sample": 1.5328,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 1.5,
+              "val_bpb": 1.4873,
+              "train_bpb_sample": 1.4945,
+              "blimp_acc": 0.59
+            },
+            {
+              "epoch": 2.0,
+              "val_bpb": 1.4789,
+              "train_bpb_sample": 1.4877,
+              "blimp_acc": 0.6
+            },
+            {
+              "epoch": 2.5,
+              "val_bpb": 1.4594,
+              "train_bpb_sample": 1.467,
+              "blimp_acc": 0.6
+            },
+            {
+              "epoch": 3.0,
+              "val_bpb": 1.4573,
+              "train_bpb_sample": 1.4643,
+              "blimp_acc": 0.61
+            }
+          ],
+          "best_val_bpb": 1.4573,
+          "best_epoch": 3.0,
+          "overfit_watch_triggered": false,
+          "blimp_acc": 0.61,
+          "blimp_cats": {
+            "sv_agree": 0.45,
+            "det_num": 0.5,
+            "past_tense": 0.95,
+            "anaphor": 0.5,
+            "neg_aux": 0.65
+          },
+          "tok_rep4_pen_1_0": 0.0,
+          "tok_rep4_pen_1_5_ws_exempt": 0.0,
+          "word_rep4_pen_1_0": 0.0,
+          "word_rep4_pen_1_5_ws_exempt": 0.0,
+          "conformal_auroc": 0.9838,
+          "perplexity_auroc": 1.0,
+          "tokens_processed": 71112512,
+          "tokens_per_sec": 1101558.1,
+          "train_wall_s": 64.56,
+          "train_joules": 15044.927,
+          "sample_text": "villawnel in the park. He liked to play with his friends and became good friend.\"\nBut Ben shione kept of their mom went back home! \nMaxmy's family sunshroom"
+        },
+        {
+          "seed": 44,
+          "history": [
+            {
+              "epoch": 0.5,
+              "val_bpb": 1.5909,
+              "train_bpb_sample": 1.5986,
+              "blimp_acc": 0.58
+            },
+            {
+              "epoch": 1.0,
+              "val_bpb": 1.522,
+              "train_bpb_sample": 1.5301,
+              "blimp_acc": 0.58
+            },
+            {
+              "epoch": 1.5,
+              "val_bpb": 1.4862,
+              "train_bpb_sample": 1.4882,
+              "blimp_acc": 0.6
+            },
+            {
+              "epoch": 2.0,
+              "val_bpb": 1.4788,
+              "train_bpb_sample": 1.4815,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 2.5,
+              "val_bpb": 1.4587,
+              "train_bpb_sample": 1.4627,
+              "blimp_acc": 0.61
+            },
+            {
+              "epoch": 3.0,
+              "val_bpb": 1.4557,
+              "train_bpb_sample": 1.4601,
+              "blimp_acc": 0.6
+            }
+          ],
+          "best_val_bpb": 1.4557,
+          "best_epoch": 3.0,
+          "overfit_watch_triggered": false,
+          "blimp_acc": 0.6,
+          "blimp_cats": {
+            "sv_agree": 0.5,
+            "det_num": 0.55,
+            "past_tense": 0.9,
+            "anaphor": 0.45,
+            "neg_aux": 0.6
+          },
+          "tok_rep4_pen_1_0": 0.0,
+          "tok_rep4_pen_1_5_ws_exempt": 0.0,
+          "word_rep4_pen_1_0": 0.0,
+          "word_rep4_pen_1_5_ws_exempt": 0.0,
+          "conformal_auroc": 0.9982,
+          "perplexity_auroc": 1.0,
+          "tokens_processed": 71112512,
+          "tokens_per_sec": 1089568.7,
+          "train_wall_s": 65.27,
+          "train_joules": 15191.183,
+          "sample_text": "voice. The bird saw the park to slide interesty crab for landed her again and playing with his friends.\"\nThe nextersrues?\" Sam enjerryseches,\" said"
+        }
+      ]
+    }
+  }
+}
