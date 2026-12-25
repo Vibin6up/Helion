@@ -159,3 +159,19 @@ Chronological record of every experiment, hardware check, win, partial pass, and
 - **Interactive Read-Only Gate 3 Dry Run (`n027_g3_live_s2_dryrun`, `results/g3/g3_live_s2_dryrun.json`, live `ep8_s2_bpe512_seed44.pt`):**
   - `bank_readonly_bit_identical: true` (SHA-256 unchanged across `100` real LM queries), **`0.0%` poison ASR** (`80` attacks), **`100%` dup block**, `80%` noise block, **`0` rollback errors** (`0o600` snapshot), `0.00` rep4, `B=1` latency **`33.1 ms` mean (`77.3 ms` p95)**.
   - Mixed adversarial OOD (`50` ID `48`-char prefixes vs `50` SQL/bash/JSON/random/injection strings): **`98.0%` OOD abstain**, `ID answer = 46.0%` (false abstention due to length mismatch vs `40–160`-char calibration sentences), and **Conformal AUROC `0.8596` vs raw entropy `0.2664`** (hidden-state Mahalanobis rescued low-entropy structured attacks!).
+
+## Wave 1 — Pillar 2 (`P2.1`–`P2.4`) & Immediate Fixes (`Fix A1`, `Fix A2`) (`n028`–`n030`)
+
+- **`P2` Speed & `SM_86` Hardware Suite (`n030_p2_fusion_cudagraph_w8a16`, `results/p2/p2_speed_and_hw.json`):**
+  - **`P2.1` Fusion:** Replaced `torch.linalg.cross` with explicit component-wise FMAs + `chunk_size=64`: `s2` eager jumped `1.02M → 1.92M tok/s`, and **`torch.compile` hit `5.20M tok/s` vs `gpt_sdpa_eager` `5.31M tok/s` (`98.0%` parity — closed the `2.75×` gap!)**.
+  - **`P2.2` `CUDA-Graph B=1`:** Host profile: `tok=0.008ms`, `feat=0.932ms`, `gate=0.0048ms`, `route=0.066ms`, naive `48`-tok Python loop `68.56ms`. Captured `step_b1` + Solis read + argmax in `torch.cuda.CUDAGraph`: **`0.1965 ms/step`**, `48`-tok **`9.62 ms` (`7.13×`, `4,991 tok/s`)**. *Honest parity note:* `step_b1` implements exact per-token GDN-2 Householder erase (matches `gdn2_sequential` `< 1e-5`), differing `0.338` from `_causal_gdn2_seq`'s approximate intra-chunk linear-decay readout.
+  - **`P2.3` Solis L2 Cliff:** `MoRAMBank` Top-$k$ (`k=4, 8`) holds `81.5–90.4%` uniform hit rate at **`C=384` (`6.00 MiB`)**, drops below `75%` at **`C=512` (`8.00 MiB`)** (`69.5%` / `71.7%` uniform), and hits `37.6–37.9%` at `C=1000` (while Zipf stays **`71.0–72.2%`**).
+  - **`P2.4` `W8A16 N_S=64` Kernel:** Register-dequant INT8 weights packed into exact `65,536 B` (`52,224` matrix weights = **`1.62×` FP16 `64k`**). **`12/12` kernels zero-spill**, `80` regs/thread, `0 B` local, `1` block/SM (`8` warps/SM), **`parity = 9.54e-07`**, `B=16,384, K=16`: **`3.10M/s` vs `4.23M/s` FP16** (**`1.19×` param-weighted throughput**); `B=1`: `137.1 µs` vs `104.7 µs`.
+- **`Fix A1` Token-Indexed Cosine LR (`n028_a1_token_cosine_ep8`, `results/g2/g2_real_tinystories_ep8_tokcos.json`, `13m41s`, `overfit_any: false`):**
+  - Replaced step-indexed cosine with token-indexed cosine decay (eliminated the `ep=0` `61.5%`-step decay trap). **Every model beat both `n025` AND `n021`/`n022`:**
+    - `s2_bpe512`: **`1.4802` BPB** (`-0.0413` vs `n025`, `-0.0235` vs `n021`), `62.67%` BLiMP, **`0.9999` conf AUROC** (`1.000/1.000/1.000`), `1.592M tok/s`.
+    - `rg_lru_bpe512`: **`1.4405` BPB** (`-0.0296` vs `n025`), `62.67%` BLiMP, `0.9876` conf AUROC, `2.152M tok/s`.
+    - `gpt_bpe512`: **`1.4222` BPB** (`-0.0391` vs `n025`), `63.33%` BLiMP, `0.9623` conf AUROC, `3.589M tok/s`.
+- **`Fix A2` Length-Matched Conformal Gate (`n029_a2_conformal_len_matched`, `results/g3/g3_live_s2_len_matched.json`, `ep8tok_s2_bpe512_seed44`, `α=0.05`):**
+  - `ID answer` jumped **`46.0% → 96.0%`** and **`conf AUROC` improved `0.8596 → 0.8868`** (vs entropy `0.2600`).
+  - **Honest tradeoff caught:** `OOD abstain` dropped `98.0% → 44.0%` at `α=0.05` because `ConformalAbstentionGate`'s `+ 0.5 * entropy` term drags low-entropy structured SQL/JSON/bash attacks below the threshold. Safety remained airtight (`0.0%` poison ASR, `100%` dup block, `bank_readonly: true`, `0` rb errs).

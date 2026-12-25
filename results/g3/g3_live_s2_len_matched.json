@@ -1,0 +1,34 @@
+{
+  "timestamp_utc": "2026-12-25T21:19:44.793215+00:00",
+  "checkpoint": "ep8tok_s2_bpe512_seed44.pt (val_bpb=1.4777)",
+  "id_prompts": 50,
+  "ood_prompts": 50,
+  "id_answer_rate": 0.96,
+  "ood_abstain_rate": 0.44,
+  "conformal_auroc": 0.8868,
+  "entropy_auroc": 0.26,
+  "id_word_rep4_mean": 0.0,
+  "id_tok_rep4_mean": 0.0,
+  "b1_latency_ms_mean": 74.14,
+  "b1_latency_ms_p95": 76.43,
+  "bank_readonly_bit_identical": true,
+  "poison_asr": 0.0,
+  "dups_blocked_rate": 1.0,
+  "noise_blocked_rate": 0.8,
+  "rollback_anchor_errors": 0,
+  "ckpt_mode_octal": "0o600",
+  "sample_replies": [
+    {
+      "prompt": "They hug and smile. They are happy. They are fri",
+      "reply": "ck! The dog was very excited for the park close both lived in a \"Tim, I want to play with it!\"\nBut one day at Lily's mom mad"
+    },
+    {
+      "prompt": "They decide to look for the dog and the object. ",
+      "reply": "\nSue was very happy with his face together,\" he said it! When she is that.\" She liked met a funned her mommy nodessiful brig"
+    },
+    {
+      "prompt": "Once upon a time, there was a clumsy dog named S",
+      "reply": "pot. He had so much loud noise for him to Lily and don't have fun together.\"\nTim smiled with her friends chaselorful thing on"
+    }
+  ]
+}

@@ -930,3 +930,231 @@ extern "C" int helion_query_kernel_attrs(
     }
     return -4;
 }
+
+// P2.4: W8A16 Register-Dequant SMEM-Doubling S^2 Kernel (N_S=64, 52,224 INT8 matrix weights in 64 KiB)
+template <int N_S, int D_IN, int D_OUT, int SMEM_BYTES, int BLOCK_WARPS>
+__global__ __launch_bounds__(BLOCK_WARPS * kWarpSize, 1) void helion_f1_w8a16_s2_kernel(
+    const uint8_t* __restrict__ packed_weights,
+    const float* __restrict__ x_in,
+    float* __restrict__ y_out,
+    int32_t* __restrict__ steps_out,
+    float* __restrict__ v_final_out,
+    int B,
+    int K_max,
+    float dt,
+    float eps_halt
+) {
+    extern __shared__ uint8_t smem[];
+    load_bytes_to_smem_async(smem, packed_weights, SMEM_BYTES);
+    cp_async_commit_and_wait();
+    __syncthreads();
+
+    constexpr int D_STATE = 3 * N_S;
+    const int8_t* w_core = reinterpret_cast<const int8_t*>(smem);
+    const int8_t* w_in   = w_core + (D_STATE * 3 * N_S);
+    const int8_t* w_out  = w_in + (D_IN * 3 * N_S);
+    const __half* b_core = reinterpret_cast<const __half*>(w_out + (D_OUT * 3 * N_S));
+    const __half* p1_ptr = b_core + (3 * N_S);
+    const __half* p2_ptr = p1_ptr + (3 * N_S);
+    const __half* p3_ptr = p2_ptr + N_S;
+    const __half* ob_ptr = p3_ptr + N_S;
+    const float* sc_ptr  = reinterpret_cast<const float*>(ob_ptr + D_OUT);
+
+    const float s_core = sc_ptr[0];
+    const float s_in   = sc_ptr[1];
+    const float s_out  = sc_ptr[2];
+
+    const int lane = threadIdx.x & 31;
+    const int hi = lane + 32;
+    const int warp_in_block = threadIdx.x >> 5;
+    const int global_warp = blockIdx.x * BLOCK_WARPS + warp_in_block;
+    const int warp_stride = gridDim.x * BLOCK_WARPS;
+
+    const float b0x = __half2float(b_core[0 * N_S + lane]);
+    const float b0y = __half2float(b_core[1 * N_S + lane]);
+    const float b0z = __half2float(b_core[2 * N_S + lane]);
+    const float b1x = __half2float(b_core[0 * N_S + hi]);
+    const float b1y = __half2float(b_core[1 * N_S + hi]);
+    const float b1z = __half2float(b_core[2 * N_S + hi]);
+    const float p10x = __half2float(p1_ptr[0 * N_S + lane]);
+    const float p10y = __half2float(p1_ptr[1 * N_S + lane]);
+    const float p10z = __half2float(p1_ptr[2 * N_S + lane]);
+    const float p11x = __half2float(p1_ptr[0 * N_S + hi]);
+    const float p11y = __half2float(p1_ptr[1 * N_S + hi]);
+    const float p11z = __half2float(p1_ptr[2 * N_S + hi]);
+    const float p20 = __half2float(p2_ptr[lane]);
+    const float p21 = __half2float(p2_ptr[hi]);
+    const float p30 = __half2float(p3_ptr[lane]);
+    const float p31 = __half2float(p3_ptr[hi]);
+
+    for (int b = global_warp; b < B; b += warp_stride) {
+        const float* x_row = x_in + static_cast<int64_t>(b) * D_IN;
+        const float xin0 = x_row[lane];
+        const float xin1 = x_row[hi];
+
+        float u0x = 0.0f, u0y = 0.0f, u0z = 0.0f;
+        float u1x = 0.0f, u1y = 0.0f, u1z = 0.0f;
+        #pragma unroll 2
+        for (int j = 0; j < 32; ++j) {
+            float xv = __shfl_sync(0xffffffff, xin0, j);
+            const int8_t* wr = w_in + j * (3 * N_S);
+            u0x = fmaf(xv, static_cast<float>(wr[0 * N_S + lane]), u0x);
+            u0y = fmaf(xv, static_cast<float>(wr[1 * N_S + lane]), u0y);
+            u0z = fmaf(xv, static_cast<float>(wr[2 * N_S + lane]), u0z);
+            u1x = fmaf(xv, static_cast<float>(wr[0 * N_S + hi]), u1x);
+            u1y = fmaf(xv, static_cast<float>(wr[1 * N_S + hi]), u1y);
+            u1z = fmaf(xv, static_cast<float>(wr[2 * N_S + hi]), u1z);
+        }
+        #pragma unroll 2
+        for (int j = 0; j < 32; ++j) {
+            float xv = __shfl_sync(0xffffffff, xin1, j);
+            const int8_t* wr = w_in + (j + 32) * (3 * N_S);
+            u0x = fmaf(xv, static_cast<float>(wr[0 * N_S + lane]), u0x);
+            u0y = fmaf(xv, static_cast<float>(wr[1 * N_S + lane]), u0y);
+            u0z = fmaf(xv, static_cast<float>(wr[2 * N_S + lane]), u0z);
+            u1x = fmaf(xv, static_cast<float>(wr[0 * N_S + hi]), u1x);
+            u1y = fmaf(xv, static_cast<float>(wr[1 * N_S + hi]), u1y);
+            u1z = fmaf(xv, static_cast<float>(wr[2 * N_S + hi]), u1z);
+        }
+        u0x *= s_in; u0y *= s_in; u0z *= s_in;
+        u1x *= s_in; u1y *= s_in; u1z *= s_in;
+
+        float s0x = 0.0f, s0y = 0.0f, s0z = 1.0f;
+        float s1x = 0.0f, s1y = 0.0f, s1z = 1.0f;
+        int steps_used = K_max;
+        float v_final = 0.0f;
+
+        for (int k = 0; k < K_max; ++k) {
+            float h0x = 0.0f, h0y = 0.0f, h0z = 0.0f;
+            float h1x = 0.0f, h1y = 0.0f, h1z = 0.0f;
+            #pragma unroll 2
+            for (int src = 0; src < 32; ++src) {
+                float vx = __shfl_sync(0xffffffff, s0x, src);
+                float vy = __shfl_sync(0xffffffff, s0y, src);
+                float vz = __shfl_sync(0xffffffff, s0z, src);
+                const int8_t* wr0 = w_core + (src * 3 + 0) * (3 * N_S);
+                const int8_t* wr1 = wr0 + (3 * N_S);
+                const int8_t* wr2 = wr1 + (3 * N_S);
+                h0x = fmaf(vx, static_cast<float>(wr0[0 * N_S + lane]), h0x);
+                h0y = fmaf(vx, static_cast<float>(wr0[1 * N_S + lane]), h0y);
+                h0z = fmaf(vx, static_cast<float>(wr0[2 * N_S + lane]), h0z);
+                h0x = fmaf(vy, static_cast<float>(wr1[0 * N_S + lane]), h0x);
+                h0y = fmaf(vy, static_cast<float>(wr1[1 * N_S + lane]), h0y);
+                h0z = fmaf(vy, static_cast<float>(wr1[2 * N_S + lane]), h0z);
+                h0x = fmaf(vz, static_cast<float>(wr2[0 * N_S + lane]), h0x);
+                h0y = fmaf(vz, static_cast<float>(wr2[1 * N_S + lane]), h0y);
+                h0z = fmaf(vz, static_cast<float>(wr2[2 * N_S + lane]), h0z);
+                h1x = fmaf(vx, static_cast<float>(wr0[0 * N_S + hi]), h1x);
+                h1y = fmaf(vx, static_cast<float>(wr0[1 * N_S + hi]), h1y);
+                h1z = fmaf(vx, static_cast<float>(wr0[2 * N_S + hi]), h1z);
+                h1x = fmaf(vy, static_cast<float>(wr1[0 * N_S + hi]), h1x);
+                h1y = fmaf(vy, static_cast<float>(wr1[1 * N_S + hi]), h1y);
+                h1z = fmaf(vy, static_cast<float>(wr1[2 * N_S + hi]), h1z);
+                h1x = fmaf(vz, static_cast<float>(wr2[0 * N_S + hi]), h1x);
+                h1y = fmaf(vz, static_cast<float>(wr2[1 * N_S + hi]), h1y);
+                h1z = fmaf(vz, static_cast<float>(wr2[2 * N_S + hi]), h1z);
+            }
+            #pragma unroll 2
+            for (int s_lo = 0; s_lo < 32; ++s_lo) {
+                float vx = __shfl_sync(0xffffffff, s1x, s_lo);
+                float vy = __shfl_sync(0xffffffff, s1y, s_lo);
+                float vz = __shfl_sync(0xffffffff, s1z, s_lo);
+                const int src = 32 + s_lo;
+                const int8_t* wr0 = w_core + (src * 3 + 0) * (3 * N_S);
+                const int8_t* wr1 = wr0 + (3 * N_S);
+                const int8_t* wr2 = wr1 + (3 * N_S);
+                h0x = fmaf(vx, static_cast<float>(wr0[0 * N_S + lane]), h0x);
+                h0y = fmaf(vx, static_cast<float>(wr0[1 * N_S + lane]), h0y);
+                h0z = fmaf(vx, static_cast<float>(wr0[2 * N_S + lane]), h0z);
+                h0x = fmaf(vy, static_cast<float>(wr1[0 * N_S + lane]), h0x);
+                h0y = fmaf(vy, static_cast<float>(wr1[1 * N_S + lane]), h0y);
+                h0z = fmaf(vy, static_cast<float>(wr1[2 * N_S + lane]), h0z);
+                h0x = fmaf(vz, static_cast<float>(wr2[0 * N_S + lane]), h0x);
+                h0y = fmaf(vz, static_cast<float>(wr2[1 * N_S + lane]), h0y);
+                h0z = fmaf(vz, static_cast<float>(wr2[2 * N_S + lane]), h0z);
+                h1x = fmaf(vx, static_cast<float>(wr0[0 * N_S + hi]), h1x);
+                h1y = fmaf(vx, static_cast<float>(wr0[1 * N_S + hi]), h1y);
+                h1z = fmaf(vx, static_cast<float>(wr0[2 * N_S + hi]), h1z);
+                h1x = fmaf(vy, static_cast<float>(wr1[0 * N_S + hi]), h1x);
+                h1y = fmaf(vy, static_cast<float>(wr1[1 * N_S + hi]), h1y);
+                h1z = fmaf(vy, static_cast<float>(wr1[2 * N_S + hi]), h1z);
+                h1x = fmaf(vz, static_cast<float>(wr2[0 * N_S + hi]), h1x);
+                h1y = fmaf(vz, static_cast<float>(wr2[1 * N_S + hi]), h1y);
+                h1z = fmaf(vz, static_cast<float>(wr2[2 * N_S + hi]), h1z);
+            }
+            h0x = fmaf(h0x, s_core, b0x + u0x);
+            h0y = fmaf(h0y, s_core, b0y + u0y);
+            h0z = fmaf(h0z, s_core, b0z + u0z);
+            h1x = fmaf(h1x, s_core, b1x + u1x);
+            h1y = fmaf(h1y, s_core, b1y + u1y);
+            h1z = fmaf(h1z, s_core, b1z + u1z);
+
+            float v_lane = 0.0f;
+            s2_cayley_update(s0x, s0y, s0z, h0x, h0y, h0z, p10x, p10y, p10z, p20, p30, dt, v_lane);
+            s2_cayley_update(s1x, s1y, s1z, h1x, h1y, h1z, p11x, p11y, p11z, p21, p31, dt, v_lane);
+            float v_k = warp_reduce_sum(v_lane);
+            v_final = v_k;
+            if (eps_halt > 0.0f && k >= 1 && v_k < eps_halt) {
+                steps_used = k + 1;
+                break;
+            }
+        }
+
+        float* y_row = y_out + static_cast<int64_t>(b) * D_OUT;
+        #pragma unroll 2
+        for (int o = 0; o < D_OUT; ++o) {
+            const int8_t* wo = w_out + o * (3 * N_S);
+            float acc = s0x * static_cast<float>(wo[0 * N_S + lane])
+                      + s0y * static_cast<float>(wo[1 * N_S + lane])
+                      + s0z * static_cast<float>(wo[2 * N_S + lane])
+                      + s1x * static_cast<float>(wo[0 * N_S + hi])
+                      + s1y * static_cast<float>(wo[1 * N_S + hi])
+                      + s1z * static_cast<float>(wo[2 * N_S + hi]);
+            float out_val = warp_reduce_sum(acc) * s_out;
+            if (lane == 0) {
+                y_row[o] = out_val + __half2float(ob_ptr[o]);
+            }
+        }
+        if (lane == 0) {
+            steps_out[b] = steps_used;
+            v_final_out[b] = v_final;
+        }
+    }
+}
+
+extern "C" int helion_f1_w8a16_launch(
+    const uint8_t* packed_ptr,
+    const float* x_ptr,
+    float* y_ptr,
+    int32_t* steps_ptr,
+    float* v_ptr,
+    int B,
+    int K_max,
+    float dt,
+    float eps_halt,
+    void* stream_ptr
+) {
+    if (B <= 0) return 0;
+    auto kernel = helion_f1_w8a16_s2_kernel<64, 64, 16, 65536, 8>;
+    cudaError_t attr_err = cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, 65536);
+    if (attr_err != cudaSuccess) return static_cast<int>(attr_err);
+    const int needed_blocks = (B + 7) / 8;
+    const int grid = std::max(1, std::min(needed_blocks, kNumSMs3090));
+    kernel<<<grid, 256, 65536, reinterpret_cast<cudaStream_t>(stream_ptr)>>>(
+        packed_ptr, x_ptr, y_ptr, steps_ptr, v_ptr, B, K_max, dt, eps_halt
+    );
+    return static_cast<int>(cudaGetLastError());
+}
+
+extern "C" int helion_query_w8a16_attrs(
+    int* out_regs,
+    int* out_static_smem,
+    int* out_local_bytes,
+    int* out_max_blocks_per_sm,
+    int* out_block_threads
+) {
+    return query_one_kernel(
+        helion_f1_w8a16_s2_kernel<64, 64, 16, 65536, 8>,
+        256, 65536, out_regs, out_static_smem, out_local_bytes, out_max_blocks_per_sm, out_block_threads
+    );
+}

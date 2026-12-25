@@ -32,6 +32,7 @@ from helion.english_lm import (
     blimp_minimal_pairs,
     build_english_lm,
     build_slow_english_corpus,
+    compile_helion_lm,
     load_real_corpus,
     word_rep4,
 )
@@ -146,6 +147,7 @@ def main() -> None:
     parser.add_argument("--seeds", default="42,43,44")
     parser.add_argument("--lr", type=float, default=3e-3)
     parser.add_argument("--lr-schedule", choices=("constant", "cosine"), default="constant")
+    parser.add_argument("--compile", action="store_true", help="Enable torch.compile fusion")
     parser.add_argument("--enable-rho1", action="store_true", help="Opt-in Rho-1 excess-loss filtering")
     parser.add_argument("--ref-ckpt", default=None, help="Required real reference checkpoint for Rho-1")
     parser.add_argument("--ref-kind", default="rg_lru", choices=("s2", "h3", "rg_lru", "gpt"), help="Reference model kind for Rho-1")
@@ -219,15 +221,15 @@ def main() -> None:
                 np.random.seed(seed)
                 model = build_english_lm(vocab_size=tok.vocab_size, core_kind=core_kind, d_model=64, k_inner=2).cuda()
                 param_count = int(sum(p.numel() for p in model.parameters()))
+                train_model = compile_helion_lm(model) if args.compile else model
                 opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
 
-                # Precompute total optimizer steps for cosine schedule
-                total_steps = 0
+                # Precompute exact TOTAL TOKENS for token-indexed cosine LR (fixes n025 61.5%-step ep=0 decay trap!)
+                total_tokens = 0
                 for ep in range(args.epochs):
                     sl = 64 if ep == 0 else (128 if ep == 1 else 256)
-                    bz = 32 if ep == 0 else (64 if ep == 1 else 128)
                     n_seq_ep = (len(tr_ids) - 1) // sl
-                    total_steps += (n_seq_ep + bz - 1) // bz
+                    total_tokens += n_seq_ep * sl
                 global_step = 0
 
                 ref_m = None
@@ -255,14 +257,14 @@ def main() -> None:
                         model.train()
 
                         for i in range(0, n_seq, bsz):
-                            if args.lr_schedule == "cosine" and total_steps > 1:
-                                prog = min(1.0, global_step / float(total_steps - 1))
+                            if args.lr_schedule == "cosine" and total_tokens > 0:
+                                prog = min(1.0, toks_processed / float(total_tokens))
                                 cur_lr = args.lr * (0.1 + 0.45 * (1.0 + math.cos(math.pi * prog)))
                                 for pg in opt.param_groups:
                                     pg["lr"] = cur_lr
                             batch = tr_t[perm[i : i + bsz]].to("cuda", non_blocking=True)
                             opt.zero_grad(set_to_none=True)
-                            logits = model(batch[:, :-1])
+                            logits = train_model(batch[:, :-1])
                             tok_loss = F.cross_entropy(logits.reshape(-1, tok.vocab_size), batch[:, 1:].reshape(-1), reduction="none")
                             if ref_m is not None:
                                 with torch.no_grad():
@@ -396,7 +398,7 @@ def main() -> None:
             "seeds": seeds,
             "epochs": args.epochs,
             "lr": args.lr,
-            "lr_schedule": args.lr_schedule,
+            "lr_schedule": ("token_cosine" if args.lr_schedule == "cosine" else "constant"),
             "rho1_enabled": bool(args.enable_rho1),
             "rho1_ref_kind": args.ref_kind if args.enable_rho1 else None,
             "rho1_ref_ckpt": Path(args.ref_ckpt).name if (args.enable_rho1 and args.ref_ckpt) else None,

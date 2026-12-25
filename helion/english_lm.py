@@ -290,7 +290,7 @@ class HelionSolisLM(nn.Module):
         # Output head tied to token embeddings
         self.out_bias = nn.Parameter(torch.zeros(self.vocab_size))
 
-    def _causal_gdn2_seq(self, x: Tensor, chunk_size: int = 32) -> Tensor:
+    def _causal_gdn2_seq(self, x: Tensor, chunk_size: int = 64) -> Tensor:
         """Causal GDN-2 sequence readout (using chunkwise WY for fast parallel state propagation)."""
         b, t, d = x.shape
         k = F.normalize(self.w_k(x), dim=-1)
@@ -348,12 +348,33 @@ class HelionSolisLM(nn.Module):
             h = (s.reshape(n, 48) @ self.w_core).view(n, 16, 3) + self.b_core.unsqueeze(0) + u
             if self.core_kind == "s2":
                 h = h + self.omega.unsqueeze(0)
-                sxh = torch.linalg.cross(s, h, dim=-1)
-                d = (0.5 * self.dt) * (self.p2.unsqueeze(0) * h + self.p3.unsqueeze(0) * sxh)
-                d2 = (d * d).sum(dim=-1, keepdim=True)
-                ds = (d * s).sum(dim=-1, keepdim=True)
-                dxs = torch.linalg.cross(d, s, dim=-1)
-                s = ((1.0 - d2) * s + 2.0 * ds * d + 2.0 * dxs) / (1.0 + d2)
+                sx, sy, sz = s[..., 0:1], s[..., 1:2], s[..., 2:3]
+                hx, hy, hz = h[..., 0:1], h[..., 1:2], h[..., 2:3]
+                sxh_x = sy * hz - sz * hy
+                sxh_y = sz * hx - sx * hz
+                sxh_z = sx * hy - sy * hx
+                hdt = 0.5 * self.dt
+                p2 = self.p2.unsqueeze(0)
+                p3 = self.p3.unsqueeze(0)
+                dx = hdt * (p2 * hx + p3 * sxh_x)
+                dy = hdt * (p2 * hy + p3 * sxh_y)
+                dz = hdt * (p2 * hz + p3 * sxh_z)
+                d2 = dx * dx + dy * dy + dz * dz
+                ds = dx * sx + dy * sy + dz * sz
+                dxs_x = dy * sz - dz * sy
+                dxs_y = dz * sx - dx * sz
+                dxs_z = dx * sy - dy * sx
+                inv = 1.0 / (1.0 + d2)
+                om = 1.0 - d2
+                tds = 2.0 * ds
+                s = torch.cat(
+                    [
+                        (om * sx + tds * dx + 2.0 * dxs_x) * inv,
+                        (om * sy + tds * dy + 2.0 * dxs_y) * inv,
+                        (om * sz + tds * dz + 2.0 * dxs_z) * inv,
+                    ],
+                    dim=-1,
+                )
             else:  # h3
                 c = self.p3.clamp(min=0.05, max=4.0).unsqueeze(0)
                 t = (0.5 * self.dt * self.p2.unsqueeze(0)) * h
@@ -368,18 +389,64 @@ class HelionSolisLM(nn.Module):
                 g = torch.where(c_y2 > 0.995, 0.995 / c_y2.clamp(min=1e-12), torch.ones_like(c_y2))
                 y = y * g
                 a = 0.5 * self.omega.unsqueeze(0)
-                a2 = (a * a).sum(dim=-1, keepdim=True)
-                ay = (a * y).sum(dim=-1, keepdim=True)
-                axy = torch.linalg.cross(a, y, dim=-1)
-                s = ((1.0 - a2) * y + 2.0 * ay * a + 2.0 * axy) / (1.0 + a2)
+                ax, ay, az = a[..., 0:1], a[..., 1:2], a[..., 2:3]
+                yx, yy, yz = y[..., 0:1], y[..., 1:2], y[..., 2:3]
+                a2 = ax * ax + ay * ay + az * az
+                dot_ay = ax * yx + ay * yy + az * yz
+                axy_x = ay * yz - az * yy
+                axy_y = az * yx - ax * yz
+                axy_z = ax * yy - ay * yx
+                a_inv = 1.0 / (1.0 + a2)
+                a_om = 1.0 - a2
+                t_dot = 2.0 * dot_ay
+                s = torch.cat(
+                    [
+                        (a_om * yx + t_dot * ax + 2.0 * axy_x) * a_inv,
+                        (a_om * yy + t_dot * ay + 2.0 * axy_y) * a_inv,
+                        (a_om * yz + t_dot * az + 2.0 * axy_z) * a_inv,
+                    ],
+                    dim=-1,
+                )
         return self.out_proj(s.reshape(n, 48))
 
     def forward_hidden(self, tok_ids: Tensor) -> Tensor:
         x = self.emb(tok_ids)
-        mem = self._causal_gdn2_seq(x, chunk_size=32)
+        mem = self._causal_gdn2_seq(x, chunk_size=64)
         h_mix = x + mem
         b, t, d = h_mix.shape
         return h_mix + self._helion_block(h_mix.reshape(b * t, d)).view(b, t, d)
+
+    def init_b1_state(self, device: torch.device | str | None = None, dtype: torch.dtype | None = None) -> Tensor:
+        dev = self.emb.weight.device if device is None else device
+        dt = self.emb.weight.dtype if dtype is None else dtype
+        return torch.zeros((1, self.d_model, self.d_model), device=dev, dtype=dt)
+
+    @torch.no_grad()
+    def step_b1(self, tok_id: Tensor, gdn_state: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+        """O(1) single-token recurrent decode step (CUDA-Graph capturable!).
+
+        Args:
+          tok_id: [1] long tensor
+          gdn_state: [1, d_model, d_model]
+        Returns:
+          (logits [1, vocab_size], hidden [1, d_model], next_gdn_state [1, d_model, d_model])
+        """
+        x = F.embedding(tok_id, self.emb.weight)  # [1, D]
+        k = F.normalize(self.w_k(x), dim=-1)      # [1, D]
+        v = self.w_v(x)                           # [1, D]
+        q = F.normalize(self.w_q(x), dim=-1)      # [1, D]
+        alpha = torch.sigmoid(self.w_alpha(x)).clamp(0.5, 0.999)  # [1, 1]
+        b_erase = 2.0 * torch.sigmoid(self.w_erase(x))            # [1, 1]
+        w_write = torch.sigmoid(self.w_write(x))                  # [1, 1]
+        proj = torch.bmm(k.unsqueeze(1), gdn_state).squeeze(1)    # [1, D]
+        next_state = alpha.unsqueeze(-1) * (
+            gdn_state - b_erase.unsqueeze(-1) * torch.bmm(k.unsqueeze(-1), proj.unsqueeze(1))
+        ) + w_write.unsqueeze(-1) * torch.bmm(k.unsqueeze(-1), v.unsqueeze(1))
+        mem = torch.bmm(q.unsqueeze(1), next_state).squeeze(1)    # [1, D]
+        h_mix = x + mem
+        h = h_mix + self._helion_block(h_mix)
+        logits = F.linear(h, self.emb.weight, self.out_bias)
+        return logits, h, next_state
 
     def forward(self, tok_ids: Tensor) -> Tensor:
         h = self.forward_hidden(tok_ids)
@@ -538,6 +605,368 @@ def build_english_lm(
     if core_kind == "gpt":
         return PlainCausalGPT(vocab_size=vocab_size, d_model=d_model, n_heads=4, d_ff=52)
     return HelionSolisLM(vocab_size=vocab_size, d_model=d_model, core_kind=core_kind, k_inner=k_inner)
+
+
+def compile_helion_lm(model: nn.Module, mode: str = "default") -> nn.Module:
+    """Best-effort torch.compile wrapper with graceful eager fallback."""
+    if not torch.cuda.is_available() or not hasattr(torch, "compile"):
+        return model
+    try:
+        return torch.compile(model, mode=mode)
+    except Exception:
+        return model
+
+
+class _HelionLayer(nn.Module):
+    """Single Pre-LN GDN-2 + looped Helion core layer (for multi-layer Path A scaling)."""
+
+    def __init__(self, d_model: int = 256, core_kind: str = "s2", d_core: int = 192, k_inner: int = 2, dt: float = 0.25) -> None:
+        super().__init__()
+        self.d_model = int(d_model)
+        self.core_kind = core_kind
+        self.d_core = int(d_core)
+        self.n_s = self.d_core // 3
+        self.k_inner = int(k_inner)
+        self.dt = float(dt)
+
+        self.ln1 = nn.LayerNorm(d_model)
+        self.w_k = nn.Linear(d_model, d_model, bias=False)
+        self.w_v = nn.Linear(d_model, d_model, bias=False)
+        self.w_q = nn.Linear(d_model, d_model, bias=False)
+        self.w_alpha = nn.Linear(d_model, 1, bias=True)
+        self.w_erase = nn.Linear(d_model, 1, bias=True)
+        self.w_write = nn.Linear(d_model, 1, bias=True)
+        nn.init.constant_(self.w_alpha.bias, 2.5)
+        nn.init.constant_(self.w_erase.bias, 0.0)
+        nn.init.constant_(self.w_write.bias, 0.5)
+
+        self.ln2 = nn.LayerNorm(d_model)
+        self.in_proj = nn.Linear(d_model, self.d_core)
+        self.out_proj = nn.Linear(self.d_core, d_model)
+        self.w_core = nn.Parameter(torch.randn(self.d_core, self.d_core) / math.sqrt(self.d_core))
+        self.b_core = nn.Parameter(torch.zeros(self.n_s, 3))
+        if core_kind in ("s2", "h3"):
+            self.omega = nn.Parameter(torch.randn(self.n_s, 3) * 0.1)
+            self.p2 = nn.Parameter(torch.ones(self.n_s, 1))
+            self.p3 = nn.Parameter(torch.full((self.n_s, 1), 0.2 if core_kind == "s2" else 1.0))
+        elif core_kind == "rg_lru":
+            self.a_param = nn.Parameter(torch.linspace(-1.0, 2.0, self.d_core))
+            self.w_r = nn.Linear(self.d_core, self.d_core)
+            self.w_i = nn.Linear(self.d_core, self.d_core)
+        else:
+            raise ValueError(core_kind)
+
+    def _causal_gdn2(self, x: Tensor, chunk_size: int = 64) -> Tensor:
+        b, t, d = x.shape
+        k = F.normalize(self.w_k(x), dim=-1)
+        v = self.w_v(x)
+        q = F.normalize(self.w_q(x), dim=-1)
+        alpha = torch.sigmoid(self.w_alpha(x)).clamp(0.5, 0.999)
+        b_erase = 2.0 * torch.sigmoid(self.w_erase(x))
+        w_write = torch.sigmoid(self.w_write(x))
+        outs = []
+        state = torch.zeros((b, d, d), dtype=torch.float32, device=x.device)
+        tril = torch.tril(torch.ones((chunk_size, chunk_size), dtype=torch.float32, device=x.device))
+        for start in range(0, t, chunk_size):
+            end = min(t, start + chunk_size)
+            c = end - start
+            kc = k[:, start:end, :].float()
+            vc = v[:, start:end, :].float()
+            qc = q[:, start:end, :].float()
+            ac = alpha[:, start:end, :].float()
+            bc = b_erase[:, start:end, :].float()
+            wc = w_write[:, start:end, :].float()
+            log_g = torch.cumsum(torch.log(ac.squeeze(-1).clamp(min=1e-6)), dim=1)
+            g_q = torch.exp(log_g).unsqueeze(-1)
+            y_inter = g_q * torch.bmm(qc, state)
+            diff = (log_g.unsqueeze(2) - log_g.unsqueeze(1)).clamp(-30.0, 30.0)
+            attn = torch.bmm(qc, kc.transpose(1, 2)) * torch.exp(diff) * tril[:c, :c].unsqueeze(0)
+            y_intra = torch.bmm(attn, wc * vc)
+            outs.append((y_inter + y_intra).to(x.dtype))
+            state = gdn2_chunkwise_wy(kc, vc, ac, bc, wc, chunk_size=c, s0=state)
+        return torch.cat(outs, dim=1)
+
+    def _core_block(self, u_flat: Tensor, collect_state: list[Tensor] | None = None) -> Tensor:
+        n = u_flat.shape[0]
+        u_in = self.in_proj(u_flat)
+        if self.core_kind == "rg_lru":
+            h = torch.zeros_like(u_in)
+            r = torch.sigmoid(self.w_r(u_in))
+            ig = torch.sigmoid(self.w_i(u_in))
+            a_t = torch.pow(torch.sigmoid(self.a_param), 4.0 * r)
+            sc = torch.sqrt((1.0 - a_t * a_t).clamp(min=1e-6))
+            for _ in range(self.k_inner):
+                h = a_t * h + sc * (ig * u_in)
+            if collect_state is not None:
+                collect_state.append(h.detach())
+            return self.out_proj(h)
+
+        u = u_in.view(n, self.n_s, 3)
+        s = torch.zeros((n, self.n_s, 3), dtype=u.dtype, device=u.device)
+        if self.core_kind == "s2":
+            s[..., 2] = 1.0
+        for _ in range(self.k_inner):
+            h = (s.reshape(n, self.d_core) @ self.w_core).view(n, self.n_s, 3) + self.b_core.unsqueeze(0) + u
+            if self.core_kind == "s2":
+                h = h + self.omega.unsqueeze(0)
+                sx, sy, sz = s[..., 0:1], s[..., 1:2], s[..., 2:3]
+                hx, hy, hz = h[..., 0:1], h[..., 1:2], h[..., 2:3]
+                sxh_x = sy * hz - sz * hy
+                sxh_y = sz * hx - sx * hz
+                sxh_z = sx * hy - sy * hx
+                hdt = 0.5 * self.dt
+                p2 = self.p2.unsqueeze(0)
+                p3 = self.p3.unsqueeze(0)
+                dx = hdt * (p2 * hx + p3 * sxh_x)
+                dy = hdt * (p2 * hy + p3 * sxh_y)
+                dz = hdt * (p2 * hz + p3 * sxh_z)
+                d2 = dx * dx + dy * dy + dz * dz
+                ds = dx * sx + dy * sy + dz * sz
+                dxs_x = dy * sz - dz * sy
+                dxs_y = dz * sx - dx * sz
+                dxs_z = dx * sy - dy * sx
+                inv = 1.0 / (1.0 + d2)
+                om = 1.0 - d2
+                tds = 2.0 * ds
+                s = torch.cat(
+                    [
+                        (om * sx + tds * dx + 2.0 * dxs_x) * inv,
+                        (om * sy + tds * dy + 2.0 * dxs_y) * inv,
+                        (om * sz + tds * dz + 2.0 * dxs_z) * inv,
+                    ],
+                    dim=-1,
+                )
+            else:
+                c = self.p3.clamp(min=0.05, max=4.0).unsqueeze(0)
+                t = (0.5 * self.dt * self.p2.unsqueeze(0)) * h
+                t2 = (t * t).sum(dim=-1, keepdim=True)
+                d = t / (1.0 + c * t2)
+                x2 = (s * s).sum(dim=-1, keepdim=True)
+                d2 = (d * d).sum(dim=-1, keepdim=True)
+                xd = (s * d).sum(dim=-1, keepdim=True)
+                den = 1.0 + 2.0 * c * xd + c * c * x2 * d2
+                y = ((1.0 + 2.0 * c * xd + c * d2) * s + (1.0 - c * x2) * d) / den
+                c_y2 = c * (y * y).sum(dim=-1, keepdim=True)
+                g = torch.where(c_y2 > 0.995, 0.995 / c_y2.clamp(min=1e-12), torch.ones_like(c_y2))
+                y = y * g
+                a = 0.5 * self.omega.unsqueeze(0)
+                ax, ay, az = a[..., 0:1], a[..., 1:2], a[..., 2:3]
+                yx, yy, yz = y[..., 0:1], y[..., 1:2], y[..., 2:3]
+                a2 = ax * ax + ay * ay + az * az
+                dot_ay = ax * yx + ay * yy + az * yz
+                axy_x = ay * yz - az * yy
+                axy_y = az * yx - ax * yz
+                axy_z = ax * yy - ay * yx
+                a_inv = 1.0 / (1.0 + a2)
+                a_om = 1.0 - a2
+                t_dot = 2.0 * dot_ay
+                s = torch.cat(
+                    [
+                        (a_om * yx + t_dot * ax + 2.0 * axy_x) * a_inv,
+                        (a_om * yy + t_dot * ay + 2.0 * axy_y) * a_inv,
+                        (a_om * yz + t_dot * az + 2.0 * axy_z) * a_inv,
+                    ],
+                    dim=-1,
+                )
+        if collect_state is not None:
+            collect_state.append(s.detach())
+        return self.out_proj(s.reshape(n, self.d_core))
+
+    def forward(self, x: Tensor, collect_state: list[Tensor] | None = None) -> Tensor:
+        x = x + self._causal_gdn2(self.ln1(x), chunk_size=64)
+        b, t, d = x.shape
+        x = x + self._core_block(self.ln2(x).reshape(b * t, d), collect_state=collect_state).view(b, t, d)
+        return x
+
+
+class MultiLayerHelionLM(nn.Module):
+    """Scaled multi-layer HelionSolisLM for Path A fluency pilot (~3.1M params @ d_model=256, BPE-4K)."""
+
+    def __init__(
+        self,
+        vocab_size: int = 4096,
+        d_model: int = 256,
+        n_layers: int = 6,
+        core_kind: str = "s2",
+        d_core: int = 192,
+        k_inner: int = 2,
+    ) -> None:
+        super().__init__()
+        self.vocab_size = int(vocab_size)
+        self.d_model = int(d_model)
+        self.n_layers = int(n_layers)
+        self.core_kind = core_kind
+        self.emb = nn.Embedding(self.vocab_size, self.d_model)
+        self.layers = nn.ModuleList(
+            [_HelionLayer(d_model=d_model, core_kind=core_kind, d_core=d_core, k_inner=k_inner) for _ in range(n_layers)]
+        )
+        self.ln_f = nn.LayerNorm(self.d_model)
+        self.out_bias = nn.Parameter(torch.zeros(self.vocab_size))
+
+    def forward_hidden(self, tok_ids: Tensor, collect_states: list[Tensor] | None = None) -> Tensor:
+        x = self.emb(tok_ids)
+        for layer in self.layers:
+            x = layer(x, collect_state=collect_states)
+        return self.ln_f(x)
+
+    def forward(self, tok_ids: Tensor) -> Tensor:
+        return F.linear(self.forward_hidden(tok_ids), self.emb.weight, self.out_bias)
+
+    @torch.no_grad()
+    def generate(
+        self,
+        prompt_ids: list[int],
+        max_new_tokens: int = 80,
+        temperature: float = 0.7,
+        rep_penalty: float = 1.5,
+        exempt_token_ids: set[int] | None = None,
+    ) -> tuple[list[int], float]:
+        device = self.emb.weight.device
+        ids = list(prompt_ids)
+        exempt = exempt_token_ids if exempt_token_ids is not None else set()
+        for _ in range(max_new_tokens):
+            ctx = torch.tensor([ids[-128:]], dtype=torch.long, device=device)
+            logits = self.forward(ctx)[0, -1, :].clone()
+            if rep_penalty > 1.0:
+                for seen in set(ids[-64:]):
+                    if seen in exempt:
+                        continue
+                    logits[seen] = logits[seen] / rep_penalty if logits[seen] > 0 else logits[seen] * rep_penalty
+            probs = F.softmax(logits / max(temperature, 1e-4), dim=-1)
+            ids.append(int(torch.multinomial(probs, 1).item()))
+        gen = ids[len(prompt_ids) :]
+        if len(gen) < 4:
+            return gen, 0.0
+        ngrams = [tuple(gen[i : i + 4]) for i in range(len(gen) - 3)]
+        return gen, float(1.0 - (len(set(ngrams)) / len(ngrams)))
+
+
+class _GPTBlock(nn.Module):
+    def __init__(self, d_model: int = 256, n_heads: int = 8, d_ff: int = 512) -> None:
+        super().__init__()
+        self.n_heads = int(n_heads)
+        self.head_dim = d_model // n_heads
+        self.ln1 = nn.LayerNorm(d_model)
+        self.qkv = nn.Linear(d_model, 3 * d_model, bias=False)
+        self.proj = nn.Linear(d_model, d_model, bias=False)
+        self.ln2 = nn.LayerNorm(d_model)
+        self.fc1 = nn.Linear(d_model, d_ff)
+        self.fc2 = nn.Linear(d_ff, d_model)
+
+    def forward(self, x: Tensor, cos: Tensor, sin: Tensor, collect_state: list[Tensor] | None = None) -> Tensor:
+        b, t, d = x.shape
+        qkv = self.qkv(self.ln1(x)).view(b, t, 3, self.n_heads, self.head_dim)
+        q = _apply_rope(qkv[:, :, 0].transpose(1, 2), cos, sin)
+        k = _apply_rope(qkv[:, :, 1].transpose(1, 2), cos, sin)
+        v = qkv[:, :, 2].transpose(1, 2)
+        attn = F.scaled_dot_product_attention(q, k, v, is_causal=True).transpose(1, 2).contiguous().view(b, t, d)
+        x = x + self.proj(attn)
+        ff = F.gelu(self.fc1(self.ln2(x)))
+        if collect_state is not None:
+            collect_state.append(ff.detach())
+        return x + self.fc2(ff)
+
+
+class MultiLayerPlainGPT(nn.Module):
+    """Parameter-matched multi-layer Pre-LN RoPE+SDPA GPT (~3.1M params @ d_model=256, 4L, BPE-4K)."""
+
+    def __init__(
+        self,
+        vocab_size: int = 4096,
+        d_model: int = 256,
+        n_layers: int = 4,
+        n_heads: int = 8,
+        d_ff: int = 512,
+    ) -> None:
+        super().__init__()
+        self.vocab_size = int(vocab_size)
+        self.d_model = int(d_model)
+        self.n_layers = int(n_layers)
+        self.head_dim = d_model // n_heads
+        self.core_kind = "gpt"
+        self.emb = nn.Embedding(self.vocab_size, self.d_model)
+        self.layers = nn.ModuleList([_GPTBlock(d_model, n_heads, d_ff) for _ in range(n_layers)])
+        self.ln_f = nn.LayerNorm(self.d_model)
+        self.out_bias = nn.Parameter(torch.zeros(self.vocab_size))
+        inv_freq = 1.0 / (10000.0 ** (torch.arange(0, self.head_dim, 2, dtype=torch.float32) / self.head_dim))
+        self.register_buffer("inv_freq", inv_freq, persistent=False)
+
+    def forward_hidden(self, tok_ids: Tensor, collect_states: list[Tensor] | None = None) -> Tensor:
+        x = self.emb(tok_ids)
+        t = x.shape[1]
+        pos = torch.arange(t, device=x.device, dtype=torch.float32)
+        freqs = torch.outer(pos, self.inv_freq.to(device=x.device, dtype=torch.float32))
+        cos = freqs.cos().to(x.dtype)[None, None, :, :]
+        sin = freqs.sin().to(x.dtype)[None, None, :, :]
+        for layer in self.layers:
+            x = layer(x, cos, sin, collect_state=collect_states)
+        return self.ln_f(x)
+
+    def forward(self, tok_ids: Tensor) -> Tensor:
+        return F.linear(self.forward_hidden(tok_ids), self.emb.weight, self.out_bias)
+
+    @torch.no_grad()
+    def generate(
+        self,
+        prompt_ids: list[int],
+        max_new_tokens: int = 80,
+        temperature: float = 0.7,
+        rep_penalty: float = 1.5,
+        exempt_token_ids: set[int] | None = None,
+    ) -> tuple[list[int], float]:
+        device = self.emb.weight.device
+        ids = list(prompt_ids)
+        exempt = exempt_token_ids if exempt_token_ids is not None else set()
+        for _ in range(max_new_tokens):
+            ctx = torch.tensor([ids[-128:]], dtype=torch.long, device=device)
+            logits = self.forward(ctx)[0, -1, :].clone()
+            if rep_penalty > 1.0:
+                for seen in set(ids[-64:]):
+                    if seen in exempt:
+                        continue
+                    logits[seen] = logits[seen] / rep_penalty if logits[seen] > 0 else logits[seen] * rep_penalty
+            probs = F.softmax(logits / max(temperature, 1e-4), dim=-1)
+            ids.append(int(torch.multinomial(probs, 1).item()))
+        gen = ids[len(prompt_ids) :]
+        if len(gen) < 4:
+            return gen, 0.0
+        ngrams = [tuple(gen[i : i + 4]) for i in range(len(gen) - 3)]
+        return gen, float(1.0 - (len(set(ngrams)) / len(ngrams)))
+
+
+def entity_consistency_qa_probe() -> list[tuple[str, str, str]]:
+    """50 deterministic TinyStories-style 3-5 sentence entity/object tracking QA items.
+
+    Each tuple: (context_prefix, good_continuation, bad_continuation).
+    """
+    names = ("Mia", "Leo", "Emma", "Sam", "Nora", "Ben", "Lily", "Owen", "Maya", "Jack")
+    objs = ("red ball", "blue hat", "shiny key", "green boat", "warm scarf", "gold coin", "brown teddy", "glass jar", "paper kite", "wooden box")
+    places = ("under the bed", "by the river", "in the basket", "on the shelf", "near the door", "inside the barn", "behind the tree", "on the table")
+    items: list[tuple[str, str, str]] = []
+    for i in range(50):
+        n1 = names[i % len(names)]
+        n2 = names[(i + 3) % len(names)]
+        o1 = objs[i % len(objs)]
+        o2 = objs[(i + 4) % len(objs)]
+        p1 = places[i % len(places)]
+        p2 = places[(i + 3) % len(places)]
+        if i % 2 == 0:
+            ctx = (
+                f"{n1} had a {o1} and {n2} had a {o2}. "
+                f"{n1} put the {o1} {p1}. "
+                f"Later, {n2} went outside with the {o2}. "
+                f"When {n1} came back, {n1} looked for the {o1} "
+            )
+            items.append((ctx, f"{p1}.", f"{p2}."))
+        else:
+            ctx = (
+                f"One sunny day, {n1} found a {o1} {p1}. "
+                f"{n2} walked over carrying a {o2}. "
+                f"{n1} kept the {o1} safe {p1} while they played. "
+                f"At sunset, {n1} picked up the {o1} from "
+            )
+            items.append((ctx, f"the spot {p1}.", f"the spot {p2}."))
+    return items
 
 
 def blimp_minimal_pairs() -> list[tuple[str, str, str]]:
@@ -713,6 +1142,45 @@ class ConformalAbstentionGate:
     def should_abstain(self, hidden_feat: np.ndarray, entropy: float) -> bool:
         s = float(self.score(hidden_feat.reshape(1, -1), np.array([entropy]))[0])
         return s > self.q_thresh
+
+    def fit_bucketed(
+        self,
+        hidden_feats: np.ndarray,
+        entropies: np.ndarray,
+        lengths: np.ndarray,
+        edges: tuple[int, ...] = (64, 128),
+        alpha: float | None = None,
+    ) -> None:
+        """Fit length-matched conformal calibration buckets (e.g., <64, 64-128, 128+ chars)."""
+        h = np.asarray(hidden_feats, dtype=np.float64)
+        e = np.asarray(entropies, dtype=np.float64)
+        ln = np.asarray(lengths, dtype=np.int64)
+        a_use = self.alpha if alpha is None else float(alpha)
+        self.alpha = a_use
+        self.fit(h, e)  # keep global fallback
+        self._edges = tuple(edges)
+        self._buckets: dict[int, ConformalAbstentionGate] = {}
+        b_idx = np.digitize(ln, list(edges))
+        for bid in range(len(edges) + 1):
+            mask = b_idx == bid
+            if int(mask.sum()) >= 8:
+                sub = ConformalAbstentionGate(alpha=a_use)
+                sub.fit(h[mask], e[mask])
+                self._buckets[bid] = sub
+
+    def _bucket_for_len(self, length: int) -> ConformalAbstentionGate:
+        if not hasattr(self, "_buckets") or not self._buckets:
+            return self
+        bid = int(np.digitize(int(length), list(self._edges)))
+        return self._buckets.get(bid, self)
+
+    def score_len(self, hidden_feat: np.ndarray, entropy: float, length: int) -> float:
+        g = self._bucket_for_len(length)
+        return float(g.score(hidden_feat.reshape(1, -1), np.array([entropy]))[0])
+
+    def should_abstain_len(self, hidden_feat: np.ndarray, entropy: float, length: int) -> bool:
+        g = self._bucket_for_len(length)
+        return g.should_abstain(hidden_feat, entropy)
 
     @staticmethod
     def eval_ood_auroc(

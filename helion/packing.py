@@ -184,3 +184,82 @@ def pack_weights(
     if device is not None:
         packed_u8 = packed_u8.to(device=device, non_blocking=False)
     return packed_u8
+
+
+W8A16_64K_BYTES = 65536
+W8A16_64K_N_S = 64
+W8A16_64K_D_STATE = 3 * W8A16_64K_N_S  # 192
+W8A16_64K_D_IN = 64
+W8A16_64K_D_OUT = 16
+
+
+def _sym_int8_quant(t: torch.Tensor) -> tuple[torch.Tensor, float]:
+    tf = t.detach().to(dtype=torch.float32).contiguous()
+    max_abs = float(tf.abs().max().item())
+    if max_abs == 0.0:
+        return torch.zeros_like(tf, dtype=torch.int8), 1.0
+    scale = max_abs / 127.0
+    q = torch.clamp(torch.round(tf / scale), -127.0, 127.0).to(torch.int8)
+    return q, scale
+
+
+def pack_weights_w8a16_64k(
+    w_core: torch.Tensor,
+    w_in: torch.Tensor,
+    w_out: torch.Tensor,
+    b_core: torch.Tensor,
+    p1: torch.Tensor,
+    p2: torch.Tensor,
+    p3: torch.Tensor,
+    out_bias: torch.Tensor | None = None,
+    device: str | torch.device | None = None,
+) -> tuple[torch.Tensor, dict[str, float]]:
+    """Pack N_S=64 (52,224 matrix weight params, 1.62x FP16 64k) into exact 65,536 B W8A16 SMEM blob.
+
+    Layout (all offsets 16-byte aligned):
+      w_core   int8  [192, 3, 64] -> 36,864 B (off 0)
+      w_in     int8  [64,  3, 64] -> 12,288 B (off 36,864)
+      w_out    int8  [16,  3, 64] ->  3,072 B (off 49,152)
+      b_core   fp16  [3, 64]      ->    384 B (off 52,224)
+      p1       fp16  [3, 64]      ->    384 B (off 52,608)
+      p2       fp16  [64]         ->    128 B (off 52,992)
+      p3       fp16  [64]         ->    128 B (off 53,120)
+      out_bias fp16  [16]         ->     32 B (off 53,248)
+      scales   fp32  [4]          ->     16 B (off 53,280): [s_core, s_in, s_out, 0.0]
+      pad      uint8 [12,240]     -> 12,240 B (off 53,296)
+    """
+    n_s, d_s, d_in, d_out = W8A16_64K_N_S, W8A16_64K_D_STATE, W8A16_64K_D_IN, W8A16_64K_D_OUT
+    assert tuple(w_core.shape) == (d_s, 3, n_s)
+    assert tuple(w_in.shape) == (d_in, 3, n_s)
+    assert tuple(w_out.shape) == (d_out, 3, n_s)
+    assert tuple(b_core.shape) == (3, n_s)
+    assert tuple(p1.shape) == (3, n_s)
+    assert tuple(p2.shape) == (n_s,)
+    assert tuple(p3.shape) == (n_s,)
+
+    dev = w_core.device
+    qc, sc = _sym_int8_quant(w_core)
+    qi, si = _sym_int8_quant(w_in)
+    qo, so = _sym_int8_quant(w_out)
+    ob = torch.zeros(d_out, dtype=torch.float16, device=dev) if out_bias is None else out_bias.detach().to(torch.float16).contiguous()
+    scales = torch.tensor([sc, si, so, 0.0], dtype=torch.float32, device=dev)
+
+    chunks = [
+        qc.view(torch.uint8).contiguous().view(-1),
+        qi.view(torch.uint8).contiguous().view(-1),
+        qo.view(torch.uint8).contiguous().view(-1),
+        b_core.detach().to(torch.float16).contiguous().view(torch.uint8).view(-1),
+        p1.detach().to(torch.float16).contiguous().view(torch.uint8).view(-1),
+        p2.detach().to(torch.float16).contiguous().view(torch.uint8).view(-1),
+        p3.detach().to(torch.float16).contiguous().view(torch.uint8).view(-1),
+        ob.view(torch.uint8).view(-1),
+        scales.view(torch.uint8).view(-1),
+    ]
+    used = sum(int(c.numel()) for c in chunks)
+    assert used == 53296, f"W8A16 header mismatch: {used}"
+    chunks.append(torch.zeros(W8A16_64K_BYTES - used, dtype=torch.uint8, device=dev))
+    blob = torch.cat(chunks, dim=0).contiguous()
+    assert blob.numel() == W8A16_64K_BYTES
+    if device is not None:
+        blob = blob.to(device=device, non_blocking=False)
+    return blob, {"s_core": sc, "s_in": si, "s_out": so}

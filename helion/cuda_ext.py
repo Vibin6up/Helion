@@ -63,7 +63,14 @@ def _parse_ptxas_log(output: str) -> dict[str, Any]:
     v_map = {"0": "s2", "1": "h3", "2": "real", "3": "dyt"}
     for k in kernels:
         sym = k["symbol"]
-        if "helion_f2_mitotic_kernel" in sym:
+        if "helion_f1_w8a16_s2_kernel" in sym:
+            k["family"] = "f1_w8a16"
+            k["tier"] = "64k_w8a16"
+            k["smem_bytes"] = 65536
+            k["n_spinors"] = 64
+            k["block_warps"] = 8
+            k["variant"] = "s2"
+        elif "helion_f2_mitotic_kernel" in sym:
             k["family"] = "f2_mitotic"
             k["tier"] = "48k_mitotic"
             k["smem_bytes"] = 49152
@@ -186,6 +193,29 @@ def get_f1_extension() -> ctypes.CDLL:
         ctypes.POINTER(ctypes.c_int),    # out_block_threads
     ]
     lib.helion_query_kernel_attrs.restype = ctypes.c_int
+
+    lib.helion_f1_w8a16_launch.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_float,
+        ctypes.c_float,
+        ctypes.c_void_p,
+    ]
+    lib.helion_f1_w8a16_launch.restype = ctypes.c_int
+
+    lib.helion_query_w8a16_attrs.argtypes = [
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_int),
+    ]
+    lib.helion_query_w8a16_attrs.restype = ctypes.c_int
 
     lib.helion_cuda_error_string.argtypes = [ctypes.c_int]
     lib.helion_cuda_error_string.restype = ctypes.c_char_p
@@ -339,3 +369,66 @@ def f2_mitotic_forward(
         msg = err.decode("utf-8", errors="replace") if err else f"code={rc}"
         raise RuntimeError(f"helion_f2_mitotic_launch failed ({rc}): {msg}")
     return y_out, steps_out, v_final
+
+
+def f1_w8a16_forward(
+    packed_weights: torch.Tensor,
+    x_in: torch.Tensor,
+    k_max: int = 8,
+    dt: float = 0.25,
+    eps_halt: float = 0.0,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Invoke the W8A16 N_S=64 register-dequant SMEM-doubling S^2 kernel."""
+    if not packed_weights.is_cuda or packed_weights.dtype != torch.uint8 or packed_weights.numel() != 65536:
+        raise ValueError("packed_weights must be contiguous CUDA uint8[65536]")
+    if not x_in.is_cuda or x_in.dtype != torch.float32 or x_in.ndim != 2 or x_in.shape[1] != 64:
+        raise ValueError("x_in must be CUDA float32[B, 64]")
+    x_c = x_in.contiguous()
+    b_sz = int(x_c.shape[0])
+    y_out = torch.empty((b_sz, 16), dtype=torch.float32, device=x_c.device)
+    steps_out = torch.empty((b_sz,), dtype=torch.int32, device=x_c.device)
+    v_final = torch.empty((b_sz,), dtype=torch.float32, device=x_c.device)
+    lib = get_f1_extension()
+    stream_ptr = torch.cuda.current_stream(x_c.device).cuda_stream
+    rc = lib.helion_f1_w8a16_launch(
+        ctypes.c_void_p(packed_weights.data_ptr()),
+        ctypes.c_void_p(x_c.data_ptr()),
+        ctypes.c_void_p(y_out.data_ptr()),
+        ctypes.c_void_p(steps_out.data_ptr()),
+        ctypes.c_void_p(v_final.data_ptr()),
+        b_sz,
+        int(k_max),
+        float(dt),
+        float(eps_halt),
+        ctypes.c_void_p(stream_ptr),
+    )
+    if rc != 0:
+        err = lib.helion_cuda_error_string(rc)
+        msg = err.decode("utf-8", errors="replace") if err else f"code={rc}"
+        raise RuntimeError(f"helion_f1_w8a16_launch failed ({rc}): {msg}")
+    return y_out, steps_out, v_final
+
+
+def query_w8a16_attrs() -> dict[str, Any]:
+    lib = get_f1_extension()
+    regs, s_smem, loc_b, max_blk, b_thr = (ctypes.c_int() for _ in range(5))
+    rc = lib.helion_query_w8a16_attrs(
+        ctypes.byref(regs), ctypes.byref(s_smem), ctypes.byref(loc_b),
+        ctypes.byref(max_blk), ctypes.byref(b_thr),
+    )
+    if rc != 0:
+        raise RuntimeError(f"helion_query_w8a16_attrs failed ({rc})")
+    active_warps = max_blk.value * (b_thr.value // 32)
+    return {
+        "family": "f1_w8a16",
+        "variant": "s2",
+        "n_spinors": 64,
+        "matrix_weight_params": 52224,
+        "dynamic_smem_bytes": 65536,
+        "static_smem_bytes": s_smem.value,
+        "registers_per_thread": regs.value,
+        "local_bytes_per_thread": loc_b.value,
+        "max_blocks_per_sm": max_blk.value,
+        "active_warps_per_sm": active_warps,
+        "occupancy_pct_of_48_warps": round((active_warps / 48.0) * 100.0, 2),
+    }

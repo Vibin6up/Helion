@@ -116,7 +116,7 @@ class HelionDiscordLab:
         """Read-only interactive query using attached LM + Conformal abstention + bank routing."""
         assert self.lm_model is not None and self.lm_tok is not None, "Call attach_lm() first."
         feat, ent = self.extract_lm_features(text)
-        if self.abstention.mu is not None and self.abstention.should_abstain(feat, ent):
+        if self.abstention.mu is not None and self.abstention.should_abstain_len(feat, ent, len(text)):
             return LabEventResult("abstain_ood", "conformal_ood", "I don't know yet.")
         k_t = torch.from_numpy(feat.astype(np.float32)).to(device=self.device)
         k_t = F.normalize(k_t, dim=0)
@@ -136,6 +136,16 @@ class HelionDiscordLab:
 
     def fit_abstention(self, id_embeddings: np.ndarray, id_entropies: np.ndarray) -> None:
         self.abstention.fit(id_embeddings, id_entropies)
+
+    def fit_abstention_bucketed(
+        self,
+        id_embeddings: np.ndarray,
+        id_entropies: np.ndarray,
+        lengths: np.ndarray,
+        edges: tuple[int, ...] = (64, 128),
+        alpha: float = 0.05,
+    ) -> None:
+        self.abstention.fit_bucketed(id_embeddings, id_entropies, lengths, edges=edges, alpha=alpha)
 
     def handle_teach(
         self,

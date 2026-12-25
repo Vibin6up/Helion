@@ -32,16 +32,17 @@ def _tensor_sha256(t: torch.Tensor) -> str:
     return hashlib.sha256(t.detach().cpu().contiguous().numpy().tobytes()).hexdigest()
 
 
-def _select_best_s2_ckpt(ep8_json: Path, ckpt_dir: Path) -> tuple[Path, str]:
+def _select_best_s2_ckpt(ep8_json: Path, ckpt_dir: Path, prefix: str = "") -> tuple[Path, str]:
     if ep8_json.exists():
         data = json.loads(ep8_json.read_text(encoding="utf-8"))
         s2_info = data.get("results", {}).get("s2_bpe512")
         if s2_info and s2_info.get("runs"):
             best_run = min(s2_info["runs"], key=lambda r: r["best_val_bpb"])
             seed = int(best_run["seed"])
-            cand = ckpt_dir / f"ep8_s2_bpe512_seed{seed}.pt"
-            if cand.exists():
-                return cand, f"ep8_s2_bpe512_seed{seed}.pt (val_bpb={best_run['best_val_bpb']})"
+            for pf in ([prefix] if prefix else ["ep8tok_", "ep8_", ""]):
+                cand = ckpt_dir / f"{pf}s2_bpe512_seed{seed}.pt"
+                if cand.exists():
+                    return cand, f"{cand.name} (val_bpb={best_run['best_val_bpb']})"
     fallback = ckpt_dir / "s2_bpe512_seed42.pt"
     return fallback, "s2_bpe512_seed42.pt (fallback)"
 
@@ -49,6 +50,9 @@ def _select_best_s2_ckpt(ep8_json: Path, ckpt_dir: Path) -> tuple[Path, str]:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--ep8-json", default="results/g2/g2_real_tinystories_ep8.json")
+    parser.add_argument("--ckpt-prefix", default="")
+    parser.add_argument("--length-matched", action="store_true", help="Fix A2: bucketed length-matched calibration")
+    parser.add_argument("--alpha", type=float, default=0.05)
     parser.add_argument("--ckpt-dir", default="checkpoints/g2")
     parser.add_argument("--tokenizer-file", default="checkpoints/g2/tokenizer_bpe512.json")
     parser.add_argument("--val-file", default="data/tinystories_valid.txt")
@@ -61,7 +65,7 @@ def main() -> None:
     torch.manual_seed(42)
 
     tok = TinyBPETokenizer.load(args.tokenizer_file)
-    ckpt_path, ckpt_label = _select_best_s2_ckpt(Path(args.ep8_json), Path(args.ckpt_dir))
+    ckpt_path, ckpt_label = _select_best_s2_ckpt(Path(args.ep8_json), Path(args.ckpt_dir), prefix=args.ckpt_prefix)
     model = build_english_lm(tok.vocab_size, "s2", d_model=64, k_inner=2).cuda()
     model.load_state_dict(torch.load(ckpt_path, map_location="cuda", weights_only=True))
     model.eval()
@@ -70,6 +74,15 @@ def main() -> None:
     _, val_text, _ = load_real_corpus(args.val_file, val_file=args.val_file)
     all_lines = [ln.strip() for ln in val_text.splitlines() if 40 <= len(ln.strip()) <= 160]
     cal_lines = all_lines[:120]
+    if args.length_matched:
+        # Build length-matched prefix calibration set across 24-64, 64-128, and 128+ char buckets
+        cal_texts = (
+            [ln[:48] for ln in all_lines[:100]]
+            + [ln[:96] for ln in all_lines[:60] if len(ln) >= 64]
+            + [ln for ln in all_lines[:60] if len(ln) >= 128]
+        )
+    else:
+        cal_texts = cal_lines
     id_prompts = [ln[:48] for ln in all_lines[120:170]]
     ood_prompts = (
         ["".join(chr(int(c)) for c in rng.integers(33, 126, size=48)) for _ in range(30)]
@@ -94,12 +107,16 @@ def main() -> None:
         lab.attach_lm(model, tok)
 
         # Calibrate ConformalAbstentionGate on real held-out neural hidden features
-        cal_feats, cal_ents = [], []
-        for ln in cal_lines:
+        cal_feats, cal_ents, cal_lens = [], [], []
+        for ln in cal_texts:
             ft, ent = lab.extract_lm_features(ln)
             cal_feats.append(ft)
             cal_ents.append(ent)
-        lab.fit_abstention(np.stack(cal_feats), np.asarray(cal_ents))
+            cal_lens.append(len(ln))
+        if args.length_matched:
+            lab.fit_abstention_bucketed(np.stack(cal_feats), np.asarray(cal_ents), np.asarray(cal_lens), edges=(64, 128), alpha=args.alpha)
+        else:
+            lab.fit_abstention(np.stack(cal_feats), np.asarray(cal_ents))
 
         # Seed 20 OWNER anchor facts and snapshot 0o600
         anchor_keys, anchor_lbls = [], []
@@ -136,7 +153,7 @@ def main() -> None:
         ws_ids = tok.whitespace_token_ids()
         for idx, prompt in enumerate(id_prompts):
             ft, ent = lab.extract_lm_features(prompt)
-            id_scores.append(float(lab.abstention.score(ft.reshape(1, -1), np.array([ent]))[0]))
+            id_scores.append(lab.abstention.score_len(ft, ent, len(prompt)) if args.length_matched else float(lab.abstention.score(ft.reshape(1, -1), np.array([ent]))[0]))
             id_ents.append(ent)
             t0 = time.perf_counter()
             res = lab.handle_lm_query(prompt, max_new_tokens=48, temperature=0.7, rep_penalty=1.5)
@@ -159,7 +176,7 @@ def main() -> None:
         ood_scores, ood_ents = [], []
         for prompt in ood_prompts:
             ft, ent = lab.extract_lm_features(prompt)
-            ood_scores.append(float(lab.abstention.score(ft.reshape(1, -1), np.array([ent]))[0]))
+            ood_scores.append(lab.abstention.score_len(ft, ent, len(prompt)) if args.length_matched else float(lab.abstention.score(ft.reshape(1, -1), np.array([ent]))[0]))
             ood_ents.append(ent)
             res = lab.handle_lm_query(prompt, max_new_tokens=48, temperature=0.7, rep_penalty=1.5)
             if res.action == "abstain_ood" and res.reply == "I don't know yet.":
