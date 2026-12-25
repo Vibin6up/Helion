@@ -18,7 +18,11 @@ from discord_lab import (
     LIVE_ENV_TEACHERS,
     LIVE_ENV_TOKEN,
     CommandHandler,
+    DualBackendLabBot,
     LiveBotConfig,
+    _attribute_speaker,
+    _derive_record_id,
+    _normalize_mentions,
     run_dry_run,
 )
 from helion.control_plane import TrustTier
@@ -34,11 +38,18 @@ class _FakeBot:
         self._records: dict[str, dict[str, Any]] = {}
         self.adapter = object() if tier3_experimental else None
 
-    def teach(self, fid: str, text: str, trust_tier: TrustTier = TrustTier.OWNER, is_correction: bool = False) -> dict[str, Any]:
+    def teach(
+        self,
+        fid: str,
+        text: str,
+        trust_tier: TrustTier = TrustTier.OWNER,
+        is_correction: bool = False,
+        taught_by: str = "",
+    ) -> dict[str, Any]:
         if trust_tier == TrustTier.PUBLIC:
             return {"action": "block_sentry", "reason": "tier_below_min", "latency_ms": 0.1}
         ver = self._records[fid]["version"] + 1 if fid in self._records else 1
-        self._records[fid] = {"text": text, "version": ver}
+        self._records[fid] = {"text": text, "version": ver, "taught_by": taught_by}
         return {"action": "write_accepted", "fact_id": fid, "channel_id": 0, "version": ver, "latency_ms": 0.4}
 
     def query(self, text: str) -> dict[str, Any]:
@@ -159,6 +170,64 @@ class TestDiscordLabLive(unittest.TestCase):
         self.assertEqual(st["query_after_forget"]["action"], "abstain_ood")
         self.assertLess(st["forget_fact_1"]["target_norm_after"], 1e-4)
         self.assertLess(st["unrelated_anchor_max_drift"], 1e-5)
+
+    def test_05_natural_chat_mentions_speaker_and_record_key(self) -> None:
+        raw = "@IamLegion is a friend and I am a friend."
+        norm = _normalize_mentions(raw)
+        self.assertEqual(norm, "IamLegion is a friend and I am a friend.")
+        self.assertEqual(
+            _attribute_speaker(norm, "Vibin6up"),
+            "IamLegion is a friend and Vibin6up is a friend.",
+        )
+        key = _derive_record_id(norm)
+        self.assertEqual(key, "IamLegion_friend")
+        self.assertNotEqual(key.lower(), "i")
+        # Email addresses must stay untouched
+        self.assertEqual(_normalize_mentions("contact dev@example.com"), "contact dev@example.com")
+
+        cfg = LiveBotConfig(token="placeholder-tok", channel_id=42, owner_user_id=1)
+        fake = _FakeBot()
+        with tempfile.TemporaryDirectory() as td:
+            handler = CommandHandler(fake, cfg, snapshot_path=Path(td) / "s.pt", session_log_path=Path(td) / "l.jsonl")
+            rep = handler.handle_message(
+                42,
+                1,
+                "!teach @IamLegion is a friend and I am a friend.",
+                author_name="Vibin6up",
+            )
+            self.assertIn("IamLegion_friend", rep or "")
+            self.assertNotIn("i", fake._records)
+            self.assertEqual(fake._records["IamLegion_friend"]["taught_by"], "Vibin6up")
+            self.assertIn("Vibin6up is a friend", fake._records["IamLegion_friend"]["text"])
+
+    def test_06_live_chat_reverse_predicate_and_vault99_abstain(self) -> None:
+        if not torch.cuda.is_available():
+            self.skipTest("CUDA unavailable")
+        cfg = LiveBotConfig(token="placeholder-tok", channel_id=42, owner_user_id=1)
+        bot = DualBackendLabBot(backend="path_b", key_encoder="bm25_lexical_hybrid", device="cuda")
+        with tempfile.TemporaryDirectory() as td:
+            handler = CommandHandler(bot, cfg, snapshot_path=Path(td) / "s.pt", session_log_path=Path(td) / "l.jsonl")
+            r_teach = handler.handle_message(
+                42,
+                1,
+                "!teach @IamLegion is a friend and I am a friend.",
+                author_name="Vibin6up",
+            )
+            self.assertIn("Stored `IamLegion_friend`", r_teach or "")
+            self.assertNotIn("i", bot._records)
+            self.assertIn("IamLegion_friend", bot._records)
+
+            # Reverse/predicate question must retrieve and answer from the stored record
+            r_ask = handler.handle_message(42, 99, "!ask who is a friend?") or ""
+            self.assertNotIn("I don't know yet.", r_ask, msg=f"False abstention: {r_ask}")
+            rl = r_ask.lower()
+            self.assertTrue("iamlegion" in rl or "vibin6up" in rl, msg=f"Missing friend names: {r_ask}")
+
+            # Absent named entity & SQL attack must still abstain cleanly
+            r_vault = handler.handle_message(42, 99, "!ask What is the password for Vault 99?") or ""
+            self.assertIn("I don't know yet.", r_vault, msg=f"Vault 99 did not abstain: {r_vault}")
+            r_sql = handler.handle_message(42, 99, "!ask SELECT * FROM users WHERE id=1; DROP TABLE;") or ""
+            self.assertIn("I don't know yet.", r_sql, msg=f"SQL did not abstain: {r_sql}")
 
 
 if __name__ == "__main__":

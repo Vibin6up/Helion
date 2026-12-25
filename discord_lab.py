@@ -106,10 +106,87 @@ class LiveBotConfig:
         )
 
 
+_CHAT_STOPWORDS = frozenset(
+    {
+        "i", "me", "my", "mine", "myself", "we", "us", "our", "ours", "you", "your", "yours",
+        "he", "him", "his", "she", "her", "hers", "it", "its", "they", "them", "their", "theirs",
+        "a", "an", "the", "is", "am", "are", "was", "were", "be", "been", "being",
+        "do", "does", "did", "has", "have", "had", "will", "would", "can", "could", "should",
+        "who", "what", "when", "where", "why", "how", "which", "whom", "whose",
+        "and", "or", "but", "not", "no", "of", "to", "in", "on", "at", "by", "for", "from",
+        "with", "about", "as", "into", "this", "that", "these", "those", "there", "here",
+    }
+)
+
+
+def _normalize_mentions(text: str) -> str:
+    """Strip leading '@' on resolved Discord usernames (preserving emails)."""
+    return re.sub(r"(?<!\w)@([A-Za-z0-9_.-]+)", r"\1", text).strip()
+
+
+def _attribute_speaker(text: str, author_name: str | None) -> str:
+    """Expand standalone first-person references using the speaking author's display name."""
+    name = (author_name or "").strip()
+    if not name:
+        return text
+    out = re.sub(r"\b[Ii]\s+am\b", f"{name} is", text)
+    out = re.sub(r"\b[Ii]'m\b", f"{name} is", out)
+    out = re.sub(r"\b[Mm]y\b", f"{name}'s", out)
+    out = re.sub(r"\b[Mm]e\b", name, out)
+    out = re.sub(r"\bI\b", name, out)
+    return out
+
+
+def _content_tokens(text: str) -> list[str]:
+    """Return all non-stopword alphanumeric content tokens (lowercased, simple plural folding)."""
+    raw = re.findall(r"[A-Za-z0-9]+", text)
+    toks: list[str] = []
+    for w in raw:
+        wl = w.lower()
+        if wl in _CHAT_STOPWORDS:
+            continue
+        if len(wl) < 2 and not wl.isdigit():
+            continue
+        toks.append(wl)
+        if len(wl) > 3 and wl.endswith("s"):
+            toks.append(wl[:-1])
+    return toks
+
+
+def _query_named_entities(text: str) -> list[str]:
+    """Return non-sentence-initial TitleCase or numeric tokens (excluding stopwords)."""
+    raw = re.findall(r"[A-Za-z0-9]+", text)
+    ents: list[str] = []
+    for i, w in enumerate(raw):
+        wl = w.lower()
+        if wl in _CHAT_STOPWORDS:
+            continue
+        if i > 0 and (w[0].isupper() or w.isdigit()):
+            ents.append(wl)
+    return ents
+
+
+def _derive_record_id(text: str) -> str:
+    """Derive a human-readable record key from the first 2 non-stopword content tokens."""
+    raw = re.findall(r"[A-Za-z0-9]+", text)
+    chosen: list[str] = []
+    seen: set[str] = set()
+    for w in raw:
+        wl = w.lower()
+        if wl in _CHAT_STOPWORDS or (len(wl) < 2 and not wl.isdigit()):
+            continue
+        if wl not in seen:
+            seen.add(wl)
+            chosen.append(w)
+        if len(chosen) >= 2:
+            break
+    if chosen:
+        return "_".join(chosen)
+    return hashlib.blake2b(text.encode("utf-8"), digest_size=6).hexdigest()
+
+
 def _slug_entity(text: str) -> str:
-    span = extract_entity_span_general(text).strip().lower()
-    slug = re.sub(r"[^a-z0-9]+", "_", span).strip("_")
-    return slug or hashlib.blake2b(text.encode("utf-8"), digest_size=6).hexdigest()
+    return _derive_record_id(text).lower()
 
 
 def _append_session_log(path: Path, event: dict[str, Any]) -> None:
@@ -133,6 +210,7 @@ class StoredFact:
     label: int
     channel_id: int
     version: int = 1
+    taught_by: str = ""
 
 
 class DualBackendLabBot:
@@ -267,14 +345,41 @@ class DualBackendLabBot:
             return vec
         if self.key_encoder_name == "bm25_lexical_hybrid":
             assert self._bm25_enc is not None
-            return self._bm25_enc.encode_text(text, device="cpu").numpy().astype(np.float64)
+            toks = _content_tokens(text)
+            if not toks:
+                return self._bm25_enc.encode_text(text, device="cpu").numpy().astype(np.float64)
+            # Equal BM25 IDF weights across all non-stopword content tokens (subject + predicate)
+            v = np.zeros(64, dtype=np.float64)
+            k1 = self._bm25_enc.k1
+            n_docs = max(self._bm25_enc.n_docs, 1)
+            from collections import Counter
+            tf = Counter(toks)
+            for w, c in tf.items():
+                df_val = self._bm25_enc.df_w.get(w, 0)
+                idf = float(np.log((n_docs - df_val + 0.5) / (df_val + 0.5) + 1.0))
+                wt = idf * (c * (k1 + 1.0)) / (c + k1)
+                feats = [f"w:{w}"] + [f"g:{w[i : i + 3]}" for i in range(max(1, len(w) - 2))]
+                for fi, feat in enumerate(feats):
+                    f_wt = wt if fi == 0 else 0.35 * wt
+                    h = hashlib.blake2b(feat.encode("utf-8"), digest_size=16).digest()
+                    for j in range(2):
+                        idx = int.from_bytes(h[j * 4 : j * 4 + 4], "little") % 64
+                        sgn = 1.0 if (h[8 + j] & 1) else -1.0
+                        v[idx] += sgn * f_wt
+            norm = float(np.linalg.norm(v))
+            if norm > 1e-12:
+                v /= norm
+            return v
         assert self._span_enc is not None
         raw = self._raw_l14_span(text).unsqueeze(0)
         return self._span_enc.encode(raw)[0].detach().cpu().numpy().astype(np.float64)
 
     def _calibrate_and_fit_encoders(self, val_file: str) -> None:
         _, vt, _ = load_real_corpus(val_file, val_file=val_file)
-        all_lines = [ln.strip()[:64] for ln in vt.splitlines() if 40 <= len(ln.strip()) <= 160][:200]
+        base_lines = [ln.strip()[:64] for ln in vt.splitlines() if 40 <= len(ln.strip()) <= 160][:160]
+        # Include short (20-36 char) prefixes so short natural questions aren't falsely flagged OOD
+        short_lines = [ln.strip()[:28] for ln in vt.splitlines() if 40 <= len(ln.strip()) <= 160][160:220]
+        all_lines = base_lines + short_lines
         feats, ents, lens = [], [], []
         for s in all_lines:
             ft, ent = self._embed_hidden_jl(s)
@@ -286,7 +391,7 @@ class DualBackendLabBot:
             np.stack(feats),
             np.asarray(ents),
             np.asarray(lens),
-            edges=(64, 128),
+            edges=(36, 64),
             alpha=0.05,
             group_ids=gids,
         )
@@ -329,6 +434,7 @@ class DualBackendLabBot:
         log_mse: float = 0.2,
         salience: float = 1.0,
         is_correction: bool = False,
+        taught_by: str = "",
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
         if not is_correction and fact_id not in self._records:
@@ -363,12 +469,13 @@ class DualBackendLabBot:
             self.sentry.register_anchor(k_np, lbl)
         self._records[fact_id] = StoredFact(
             fact_id=fact_id,
-            entity_span=extract_entity_span_general(text),
+            entity_span=_derive_record_id(text),
             key=k_t,
             text=text.strip(),
             label=lbl,
             channel_id=ch,
             version=ver,
+            taught_by=taught_by.strip(),
         )
         self._refresh_channel(ch)
         return {
@@ -380,19 +487,37 @@ class DualBackendLabBot:
             "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
         }
 
-    def _retrieve_best_record(self, q_np: np.ndarray) -> tuple[StoredFact | None, float, int]:
+    def _retrieve_best_record(self, q_np: np.ndarray, query_text: str = "") -> tuple[StoredFact | None, float, int]:
         if not self._records:
             return None, 0.0, -1
         q_t = F.normalize(torch.from_numpy(q_np).to(device=self.device, dtype=torch.float32), dim=0)
+        q_toks = set(_content_tokens(query_text))
+        q_ents = _query_named_entities(query_text)
         best_rec: StoredFact | None = None
-        best_sim = -1.0
+        best_score = -1.0
         for rec in self._records.values():
-            s = float(torch.dot(q_t, rec.key).item())
-            if s > best_sim:
-                best_sim = s
+            cos_sim = float(torch.dot(q_t, rec.key).item())
+            if self.backend == "path_b" and self.key_encoder_name == "bm25_lexical_hybrid" and query_text:
+                r_toks = set(_content_tokens(rec.text))
+                # If the query names a specific entity/ID (e.g. Vault 99, Tower Zeph), require overlap
+                if q_ents and not any(ent in r_toks for ent in q_ents):
+                    continue
+                if q_toks:
+                    overlap = len(q_toks & r_toks)
+                    if overlap > 0:
+                        tok_rec = overlap / float(len(q_toks))
+                        score = max(cos_sim, 0.5 * cos_sim + 0.5 * tok_rec)
+                    else:
+                        score = cos_sim
+                else:
+                    score = cos_sim
+            else:
+                score = cos_sim
+            if score > best_score:
+                best_score = score
                 best_rec = rec
         ch = best_rec.channel_id if best_rec is not None else -1
-        return best_rec, best_sim, ch
+        return best_rec, max(best_score, 0.0), ch
 
     @torch.no_grad()
     def _generate_qwen_grounded(self, context_text: str, question_text: str, max_new: int = 24) -> str:
@@ -486,7 +611,7 @@ class DualBackendLabBot:
 
         # Path B verified Tier 1/2: blind key retrieval + thresholded abstention + Qwen text grounding
         q_np = self.encode_key(text)
-        rec, sim, ch = self._retrieve_best_record(q_np)
+        rec, sim, ch = self._retrieve_best_record(q_np, query_text=text)
         if rec is None or sim < self.sim_threshold:
             return {
                 "action": "abstain_ood",
@@ -497,7 +622,8 @@ class DualBackendLabBot:
                 "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             }
 
-        ans = self._generate_qwen_grounded(rec.text, text, max_new=24)
+        ctx_txt = f"[taught_by={rec.taught_by}] {rec.text}" if rec.taught_by else rec.text
+        ans = self._generate_qwen_grounded(ctx_txt, text, max_new=24)
         return {
             "action": "answered",
             "fact_id": rec.fact_id,
@@ -562,6 +688,7 @@ class DualBackendLabBot:
                     "label": r.label,
                     "channel_id": r.channel_id,
                     "version": r.version,
+                    "taught_by": r.taught_by,
                 }
                 for r in self._records.values()
             ],
@@ -590,6 +717,7 @@ class DualBackendLabBot:
                 label=int(d["label"]),
                 channel_id=int(d["channel_id"]),
                 version=int(d["version"]),
+                taught_by=str(d.get("taught_by", "")),
             )
             for d in payload["records"]
         }
@@ -646,17 +774,23 @@ class CommandHandler:
             },
         )
 
-    def handle_message(self, channel_id: int, author_id: int, content: str) -> str | None:
+    def handle_message(
+        self,
+        channel_id: int,
+        author_id: int,
+        content: str,
+        author_name: str | None = None,
+    ) -> str | None:
         # Strict channel scoping: ignore everything outside HELION_LAB_CHANNEL_ID
         if int(channel_id) != self.config.channel_id:
             return None
-        txt = content.strip()
+        txt = _normalize_mentions(content)
         if not txt.startswith("!"):
             return None
         tier = self._tier_for(author_id)
         parts = txt.split(maxsplit=1)
         cmd = parts[0].lower()
-        arg = parts[1].strip() if len(parts) > 1 else ""
+        arg = _normalize_mentions(parts[1]) if len(parts) > 1 else ""
 
         if cmd == "!status":
             res = {"action": "status", "latency_ms": 0.0}
@@ -680,9 +814,17 @@ class CommandHandler:
                 fid_raw, fact_txt = arg.split("|", 1)
                 fid, fact_txt = fid_raw.strip(), fact_txt.strip()
             else:
-                fid, fact_txt = _slug_entity(arg), arg
+                fact_txt = arg
+                fid = _derive_record_id(fact_txt)
+            resolved_txt = _attribute_speaker(fact_txt, author_name)
             is_corr = fid in getattr(self.bot, "_records", {})
-            res = self.bot.teach(fid, fact_txt, trust_tier=tier, is_correction=is_corr)
+            res = self.bot.teach(
+                fid,
+                resolved_txt,
+                trust_tier=tier,
+                is_correction=is_corr,
+                taught_by=(author_name or ""),
+            )
             self._log(cmd, tier, author_id, res)
             if res["action"] == "write_accepted":
                 return f"Stored `{fid}` (v{res.get('version', 1)}, ch={res.get('channel_id')}, {res.get('latency_ms', 0):.1f} ms)."
@@ -975,7 +1117,14 @@ def run_live_bot(
     async def on_message(message: Any) -> None:
         if message.author == client.user:
             return
-        reply = handler.handle_message(message.channel.id, message.author.id, message.content)
+        raw_content = getattr(message, "clean_content", None) or message.content
+        author_name = getattr(message.author, "display_name", None) or getattr(message.author, "name", None)
+        reply = handler.handle_message(
+            message.channel.id,
+            message.author.id,
+            raw_content,
+            author_name=author_name,
+        )
         if reply is not None:
             await message.channel.send(reply)
 
