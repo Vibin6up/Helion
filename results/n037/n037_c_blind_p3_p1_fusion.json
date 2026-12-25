@@ -1,0 +1,215 @@
+{
+  "manifest": {
+    "run_id": "n037_c_blind_p3_p1_fusion",
+    "timestamp_utc": "2026-12-25T22:48:53.809529+00:00",
+    "git_commit": "803cc131a744b942e29d36a7af6f75abb081be47",
+    "git_dirty": true,
+    "command": "PYTHONPATH=. python3 benchmarks/n037_blind_p3_and_p1_fusion.py",
+    "seeds": [
+      42,
+      43,
+      44
+    ],
+    "python_version": "3.14.4",
+    "torch_version": "2.15.0+cu132",
+    "numpy_version": "2.5.5",
+    "input_sha256": {},
+    "output_sha256": {},
+    "extra": {
+      "p1_2c_seeds": [
+        42,
+        43
+      ],
+      "p1_2c_dev_test_overlap": 0
+    }
+  },
+  "p3_1c_blind_router": {
+    "isotropic_bv00": {
+      "regime": "isotropic",
+      "b_v": 0.0,
+      "active_channels_mean": 142.0,
+      "surviving_distinct_facts_mean": 620.3,
+      "overwrite_events_mean": 200.3,
+      "known_addr_fp16": 1.0,
+      "known_addr_fp32": 1.0,
+      "router_top1_acc": 0.9908,
+      "shuffled_router_acc": 0.1272,
+      "blind_top1_fp16": 0.9908,
+      "blind_top1_fp32": 0.9908,
+      "blind_top4_fp16": 0.9995,
+      "blind_top4_fp32": 0.9995,
+      "noisy_paraphrase_blind_top4": 0.9952,
+      "cold_restart_blind_top4": 0.9995,
+      "del_delayed_suppressed": 0.0548,
+      "del_restart_suppressed": 0.0548,
+      "age_ge_500_acc": 0.9985,
+      "age_100_499_acc": 1.0,
+      "age_lt_100_acc": 1.0,
+      "stream_max_op_norm": 2.7192,
+      "bytes_full_breakdown_seed0": {
+        "fp16_active_assoc_bytes": 150528,
+        "fp32_shadow_assoc_bytes": 301056,
+        "centroids_bytes": 37632,
+        "bank_u8_reserved_bytes": 6291456,
+        "ledger_estimated_bytes": 173536,
+        "total_active_working_bytes": 662752
+      }
+    },
+    "isotropic_bv05": {
+      "regime": "isotropic",
+      "b_v": 0.5,
+      "active_channels_mean": 142.0,
+      "surviving_distinct_facts_mean": 620.3,
+      "overwrite_events_mean": 200.3,
+      "known_addr_fp16": 0.9893,
+      "known_addr_fp32": 0.9893,
+      "router_top1_acc": 0.9908,
+      "shuffled_router_acc": 0.1279,
+      "blind_top1_fp16": 0.9801,
+      "blind_top1_fp32": 0.9801,
+      "blind_top4_fp16": 0.9775,
+      "blind_top4_fp32": 0.9775,
+      "noisy_paraphrase_blind_top4": 0.9609,
+      "cold_restart_blind_top4": 0.9775,
+      "del_delayed_suppressed": 0.0314,
+      "del_restart_suppressed": 0.0314,
+      "age_ge_500_acc": 0.9564,
+      "age_100_499_acc": 0.9869,
+      "age_lt_100_acc": 0.9963,
+      "stream_max_op_norm": 1.1493,
+      "bytes_full_breakdown_seed0": {
+        "fp16_active_assoc_bytes": 150528,
+        "fp32_shadow_assoc_bytes": 301056,
+        "centroids_bytes": 37632,
+        "bank_u8_reserved_bytes": 6291456,
+        "ledger_estimated_bytes": 173536,
+        "total_active_working_bytes": 662752
+      }
+    },
+    "correlated_32cl_bv00": {
+      "regime": "correlated_32cl",
+      "b_v": 0.0,
+      "active_channels_mean": 338.7,
+      "surviving_distinct_facts_mean": 614.3,
+      "overwrite_events_mean": 200.3,
+      "known_addr_fp16": 1.0,
+      "known_addr_fp32": 1.0,
+      "router_top1_acc": 0.8965,
+      "shuffled_router_acc": 0.1231,
+      "blind_top1_fp16": 0.9068,
+      "blind_top1_fp32": 0.9068,
+      "blind_top4_fp16": 0.9345,
+      "blind_top4_fp32": 0.9345,
+      "noisy_paraphrase_blind_top4": 0.9099,
+      "cold_restart_blind_top4": 0.9345,
+      "del_delayed_suppressed": 0.1701,
+      "del_restart_suppressed": 0.1701,
+      "age_ge_500_acc": 0.8543,
+      "age_100_499_acc": 0.9763,
+      "age_lt_100_acc": 0.9809,
+      "stream_max_op_norm": 4.0426,
+      "bytes_full_breakdown_seed0": {
+        "fp16_active_assoc_bytes": 317440,
+        "fp32_shadow_assoc_bytes": 634880,
+        "centroids_bytes": 79360,
+        "bank_u8_reserved_bytes": 6291456,
+        "ledger_estimated_bytes": 159936,
+        "total_active_working_bytes": 1191616
+      }
+    },
+    "correlated_32cl_bv05": {
+      "regime": "correlated_32cl",
+      "b_v": 0.5,
+      "active_channels_mean": 338.7,
+      "surviving_distinct_facts_mean": 614.3,
+      "overwrite_events_mean": 200.3,
+      "known_addr_fp16": 0.6212,
+      "known_addr_fp32": 0.6212,
+      "router_top1_acc": 0.8965,
+      "shuffled_router_acc": 0.135,
+      "blind_top1_fp16": 0.5728,
+      "blind_top1_fp32": 0.5728,
+      "blind_top4_fp16": 0.6109,
+      "blind_top4_fp32": 0.6109,
+      "noisy_paraphrase_blind_top4": 0.6125,
+      "cold_restart_blind_top4": 0.6109,
+      "del_delayed_suppressed": 0.1445,
+      "del_restart_suppressed": 0.1445,
+      "age_ge_500_acc": 0.2982,
+      "age_100_499_acc": 0.7503,
+      "age_lt_100_acc": 0.8896,
+      "stream_max_op_norm": 1.1514,
+      "bytes_full_breakdown_seed0": {
+        "fp16_active_assoc_bytes": 317440,
+        "fp32_shadow_assoc_bytes": 634880,
+        "centroids_bytes": 79360,
+        "bank_u8_reserved_bytes": 6291456,
+        "ledger_estimated_bytes": 159936,
+        "total_active_working_bytes": 1191616
+      }
+    }
+  },
+  "p1_2c_dev_tuned_fusion": {
+    "gpt_3m_standalone": 0.67,
+    "s2_3m_standalone": 0.54,
+    "solis_only_cos": 0.63,
+    "direct_sentence_cosine": 0.6,
+    "query_only_scoring": 0.41,
+    "zscore_fusion_test": 0.67,
+    "conf_gated_fusion_test": 0.57,
+    "beats_solis_only_63": true,
+    "beats_gpt_3m_67": false,
+    "per_seed": [
+      {
+        "seed": 42,
+        "s2_solo": 0.54,
+        "solis_only_cos": 0.68,
+        "direct_sentence_cosine": 0.64,
+        "query_only_scoring": 0.4,
+        "dev_tuned_zscore_w": 0.55,
+        "zscore_fusion_test": 0.64,
+        "dev_tuned_conf_tau": 2.0,
+        "conf_gated_fusion_test": 0.56,
+        "disagreements": {
+          "both_right": 19,
+          "s2_only_right": 8,
+          "solis_only_right": 15,
+          "both_wrong": 8
+        },
+        "margin_d_ll_mean_std": [
+          4.4731,
+          5.6465
+        ],
+        "margin_d_solis_mean_std": [
+          0.0004,
+          0.0005
+        ]
+      },
+      {
+        "seed": 43,
+        "s2_solo": 0.54,
+        "solis_only_cos": 0.58,
+        "direct_sentence_cosine": 0.56,
+        "query_only_scoring": 0.42,
+        "dev_tuned_zscore_w": 0.55,
+        "zscore_fusion_test": 0.7,
+        "dev_tuned_conf_tau": 3.5,
+        "conf_gated_fusion_test": 0.58,
+        "disagreements": {
+          "both_right": 12,
+          "s2_only_right": 15,
+          "solis_only_right": 17,
+          "both_wrong": 6
+        },
+        "margin_d_ll_mean_std": [
+          3.8465,
+          5.1512
+        ],
+        "margin_d_solis_mean_std": [
+          0.0005,
+          0.0007
+        ]
+      }
+    ]
+  }
+}

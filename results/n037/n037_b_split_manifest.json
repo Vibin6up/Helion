@@ -1,0 +1,51 @@
+{
+  "axis": "disjoint_subjects_and_verbs",
+  "train_subjects": [
+    "The fox",
+    "The rabbit",
+    "The puppy",
+    "The kitten",
+    "The owl",
+    "The bear"
+  ],
+  "eval_subjects": [
+    "The deer",
+    "The frog",
+    "The duck",
+    "The mouse",
+    "The badger",
+    "The otter"
+  ],
+  "train_verbs": [
+    "runs",
+    "jumps",
+    "sleeps",
+    "sings",
+    "walks"
+  ],
+  "eval_verbs": [
+    "climbs",
+    "swims",
+    "waits",
+    "smiles",
+    "plays"
+  ],
+  "train_pool_unique": 300,
+  "eval_pool_unique": 300,
+  "train_100_sha256": "71938a78af901fb5d302cb548666e2fa88b388210018e827b297b668504dc0ba",
+  "eval_100_sha256": "d527398c7a3c072706edfa73354a997ddcbd36ce687c869dbeed52127f3bedcc",
+  "overlap_audit": {
+    "train_total": 100,
+    "train_unique": 100,
+    "replay_total": 0,
+    "replay_unique": 0,
+    "eval_total": 100,
+    "eval_unique": 100,
+    "eval_row_overlap_with_train": 0,
+    "eval_row_overlap_with_replay": 0,
+    "unique_overlap_train_eval": 0,
+    "unique_overlap_replay_eval": 0,
+    "unique_unseen_eval": 100,
+    "disjoint": true
+  }
+}
