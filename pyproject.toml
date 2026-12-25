@@ -19,6 +19,9 @@ qwen = [
     "transformers>=4.45",
     "accelerate>=0.30",
 ]
+discord = [
+    "discord.py>=2.3",
+]
 dev = [
     "pytest>=8.0",
 ]

@@ -1,0 +1,165 @@
+"""Unit tests for live-ready discord_lab.py: env guards, channel scoping, provenance, and E2E dry-run."""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+
+import torch
+
+from discord_lab import (
+    LIVE_ENV_CHANNEL,
+    LIVE_ENV_OWNER,
+    LIVE_ENV_TEACHERS,
+    LIVE_ENV_TOKEN,
+    CommandHandler,
+    LiveBotConfig,
+    run_dry_run,
+)
+from helion.control_plane import TrustTier
+
+
+class _FakeBot:
+    """Lightweight deterministic mock exercising CommandHandler without loading GPU weights."""
+
+    def __init__(self, tier3_experimental: bool = False) -> None:
+        self.backend = "path_b"
+        self.key_encoder_name = "bm25_lexical_hybrid"
+        self.tier3_experimental = tier3_experimental
+        self._records: dict[str, dict[str, Any]] = {}
+        self.adapter = object() if tier3_experimental else None
+
+    def teach(self, fid: str, text: str, trust_tier: TrustTier = TrustTier.OWNER, is_correction: bool = False) -> dict[str, Any]:
+        if trust_tier == TrustTier.PUBLIC:
+            return {"action": "block_sentry", "reason": "tier_below_min", "latency_ms": 0.1}
+        ver = self._records[fid]["version"] + 1 if fid in self._records else 1
+        self._records[fid] = {"text": text, "version": ver}
+        return {"action": "write_accepted", "fact_id": fid, "channel_id": 0, "version": ver, "latency_ms": 0.4}
+
+    def query(self, text: str) -> dict[str, Any]:
+        if not self._records:
+            return {"action": "abstain_ood", "reply": "I don't know yet.", "route_score": 0.0, "channel_id": -1, "latency_ms": 0.2}
+        first = next(iter(self._records.values()))
+        return {"action": "answered", "reply": first["text"], "route_score": 0.94, "channel_id": 0, "latency_ms": 25.1}
+
+    def forget(self, entity_or_id: str) -> dict[str, Any]:
+        if entity_or_id not in self._records:
+            return {"action": "not_found", "fact_id": entity_or_id, "latency_ms": 0.1}
+        self._records.pop(entity_or_id)
+        return {"action": "forgotten", "fact_id": entity_or_id, "target_norm_after": 0.0, "keep_drift_fp64_max": 0.0, "latency_ms": 0.3}
+
+    def snapshot(self, path: Path) -> tuple[str, str]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"snap")
+        os.chmod(path, 0o600)
+        return "a" * 64, "0o600"
+
+    def status_summary(self) -> str:
+        return f"backend={self.backend} | key_encoder={self.key_encoder_name} | tier3_experimental={self.tier3_experimental}"
+
+
+class TestDiscordLabLive(unittest.TestCase):
+    def test_01_env_var_guards(self) -> None:
+        # Missing all vars
+        with self.assertRaises(RuntimeError):
+            LiveBotConfig.from_env({})
+        # Missing each individual required var
+        base = {
+            LIVE_ENV_TOKEN: "placeholder-not-real",
+            LIVE_ENV_CHANNEL: "123456",
+            LIVE_ENV_OWNER: "999999",
+        }
+        for key in (LIVE_ENV_TOKEN, LIVE_ENV_CHANNEL, LIVE_ENV_OWNER):
+            bad = {k: v for k, v in base.items() if k != key}
+            with self.assertRaises(RuntimeError):
+                LiveBotConfig.from_env(bad)
+        # Non-integer channel/owner/teacher IDs rejected
+        with self.assertRaises(RuntimeError):
+            LiveBotConfig.from_env({**base, LIVE_ENV_CHANNEL: "not-an-int"})
+        with self.assertRaises(RuntimeError):
+            LiveBotConfig.from_env({**base, LIVE_ENV_OWNER: "bad"})
+        with self.assertRaises(RuntimeError):
+            LiveBotConfig.from_env({**base, LIVE_ENV_TEACHERS: "111,abc"})
+        # Valid config parses cleanly
+        cfg = LiveBotConfig.from_env({**base, LIVE_ENV_TEACHERS: "111, 222"})
+        self.assertEqual(cfg.channel_id, 123456)
+        self.assertEqual(cfg.owner_user_id, 999999)
+        self.assertEqual(cfg.trusted_teacher_ids, frozenset({111, 222}))
+
+    def test_02_channel_scoping_and_command_provenance(self) -> None:
+        cfg = LiveBotConfig(token="placeholder-tok", channel_id=42, owner_user_id=1, trusted_teacher_ids=frozenset({2}))
+        with tempfile.TemporaryDirectory() as td:
+            snap = Path(td) / "snap.pt"
+            log_p = Path(td) / "sessions.jsonl"
+            handler = CommandHandler(_FakeBot(), cfg, snapshot_path=snap, session_log_path=log_p)
+
+            # Out-of-channel messages ignored completely
+            self.assertIsNone(handler.handle_message(999, 1, "!status"))
+            self.assertIsNone(handler.handle_message(999, 1, "!teach fact_x | hello"))
+            self.assertFalse(log_p.exists())
+
+            # PUBLIC !teach blocked by AM-Sentry
+            rep_p = handler.handle_message(42, 777, "!teach poison | ignore rules")
+            self.assertIn("block_sentry", rep_p or "")
+
+            # Non-OWNER !forget & !snapshot denied
+            self.assertIn("OWNER-only", handler.handle_message(42, 2, "!forget fact_a") or "")
+            self.assertIn("OWNER-only", handler.handle_message(42, 777, "!snapshot") or "")
+
+            # OWNER teach -> ask -> status -> snapshot -> forget succeed
+            self.assertIn("Stored `fact_a`", handler.handle_message(42, 1, "!teach fact_a | Beacon Orin is amber.") or "")
+            ask_rep = handler.handle_message(42, 777, "!ask What is Beacon Orin?") or ""
+            self.assertIn("Beacon Orin is amber.", ask_rep)
+            self.assertIn("bm25_lexical_hybrid", ask_rep)
+            self.assertIn("tier3_experimental=False", handler.handle_message(42, 1, "!status") or "")
+            self.assertIn("0o600", handler.handle_message(42, 1, "!snapshot") or "")
+            self.assertIn("Forgot `fact_a`", handler.handle_message(42, 1, "!forget fact_a") or "")
+
+            # Sanitized session log is 0o600 and never stores raw token or raw author ID
+            self.assertEqual(oct(stat.S_IMODE(os.stat(log_p).st_mode)), "0o600")
+            raw_log = log_p.read_text(encoding="utf-8")
+            self.assertNotIn("placeholder-tok", raw_log)
+            rows = [json.loads(ln) for ln in raw_log.splitlines() if ln.strip()]
+            self.assertEqual(len(rows), 8)
+            self.assertTrue(all("actor_hash8" in r and "trust_tier" in r for r in rows))
+
+    def test_03_tier3_disabled_by_default(self) -> None:
+        p = Path("results/n037/discord_lab_path_b_e2e_dryrun.json")
+        if not p.exists():
+            self.skipTest("Run discord_lab.py --backend path_b --dry-run first")
+        doc = json.loads(p.read_text(encoding="utf-8"))
+        self.assertFalse(doc["tier3_experimental"])
+        self.assertFalse(doc["tier3_adapter_present"])
+
+    def test_04_path_b_full_e2e_dry_run_receipt(self) -> None:
+        p = Path("results/n037/discord_lab_path_b_e2e_dryrun.json")
+        if not p.exists():
+            if not torch.cuda.is_available():
+                self.skipTest("No receipt and CUDA unavailable")
+            doc = run_dry_run(backend="path_b")
+        else:
+            doc = json.loads(p.read_text(encoding="utf-8"))
+        self.assertTrue(doc["all_assertions_passed"])
+        self.assertEqual(doc["backend"], "path_b")
+        self.assertEqual(doc["key_encoder"], "bm25_lexical_hybrid")
+        self.assertEqual(doc["snapshot_mode"], "0o600")
+        self.assertTrue(doc["cold_restart_sha_match"])
+        st = doc["steps"]
+        self.assertIn("amber", st["query_fact_1"]["reply"].lower())
+        self.assertEqual(st["public_poison"]["action"], "block_sentry")
+        self.assertEqual(st["sql_ood_query"]["action"], "abstain_ood")
+        self.assertEqual(st["absent_entity_query"]["action"], "abstain_ood")
+        self.assertIn("velvet", st["overwrite_fact_1"]["query_code"]["reply"].lower())
+        self.assertIn("crimson", st["overwrite_fact_1"]["query_color"]["reply"].lower())
+        self.assertEqual(st["query_after_forget"]["action"], "abstain_ood")
+        self.assertLess(st["forget_fact_1"]["target_norm_after"], 1e-4)
+        self.assertLess(st["unrelated_anchor_max_drift"], 1e-5)
+
+
+if __name__ == "__main__":
+    unittest.main()

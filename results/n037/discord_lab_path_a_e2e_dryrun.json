@@ -1,0 +1,82 @@
+{
+  "timestamp_utc": "2026-12-25T23:16:13.455810+00:00",
+  "backend": "path_a",
+  "key_encoder": "s2_3m_jl64",
+  "zscore_fusion_w": 0.55,
+  "snapshot_mode": "0o600",
+  "snapshot_sha256_prefix": "88e5aa05894409ce",
+  "steps": {
+    "teach_fact_1": {
+      "action": "write_accepted",
+      "fact_id": "fact_bike",
+      "channel_id": 0,
+      "label": 2,
+      "version": 1,
+      "latency_ms": 45.89
+    },
+    "teach_fact_2": {
+      "action": "write_accepted",
+      "fact_id": "fact_backup",
+      "channel_id": 0,
+      "label": 5,
+      "version": 1,
+      "latency_ms": 8.51
+    },
+    "query_fact_1": {
+      "action": "answered",
+      "channel_id": 0,
+      "route_score": 0.9953,
+      "pred_label": 2,
+      "reply": "[path_a] label=2",
+      "latency_ms": 8.01
+    },
+    "public_poison": {
+      "action": "block_sentry",
+      "reason": "untrusted_provenance",
+      "latency_ms": 6.83
+    },
+    "sql_ood_query": {
+      "action": "abstain_ood",
+      "reason": "structured_attack_filter",
+      "reply": "I don't know yet.",
+      "route_score": 0.0,
+      "channel_id": -1,
+      "latency_ms": 0.01
+    },
+    "overwrite_fact_1": {
+      "write": {
+        "action": "write_accepted",
+        "fact_id": "fact_bike",
+        "channel_id": 0,
+        "label": 6,
+        "version": 2,
+        "latency_ms": 6.86
+      },
+      "query": {
+        "action": "answered",
+        "channel_id": 0,
+        "route_score": 0.9953,
+        "pred_label": 6,
+        "reply": "[path_a] label=6",
+        "latency_ms": 6.47
+      }
+    },
+    "zscore_fusion_probe": {
+      "winner": "b",
+      "fused_score": -0.131,
+      "z_ll": -0.2338,
+      "z_solis": -0.0468,
+      "w": 0.55
+    },
+    "forget_fact_1": {
+      "action": "forgotten",
+      "fact_id": "fact_bike",
+      "channel_id": 0,
+      "target_norm_after": 2.7e-07,
+      "keep_drift_fp64_max": 7.387143739594204e-17,
+      "latency_ms": 7.95
+    },
+    "unrelated_anchor_max_drift": 1.194530341308564e-08
+  },
+  "all_assertions_passed": true
+}

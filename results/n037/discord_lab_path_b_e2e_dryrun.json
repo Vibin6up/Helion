@@ -1,0 +1,113 @@
+{
+  "timestamp_utc": "2026-12-25T23:16:09.801780+00:00",
+  "backend": "path_b",
+  "key_encoder": "bm25_lexical_hybrid",
+  "tier3_experimental": false,
+  "tier3_adapter_present": false,
+  "snapshot_mode": "0o600",
+  "snapshot_sha256_prefix": "d60981005c38807c",
+  "cold_restart_sha_match": true,
+  "steps": {
+    "teach_fact_1": {
+      "action": "write_accepted",
+      "fact_id": "fact_beacon",
+      "channel_id": 0,
+      "label": 0,
+      "version": 1,
+      "latency_ms": 46.04
+    },
+    "teach_fact_2": {
+      "action": "write_accepted",
+      "fact_id": "fact_depot",
+      "channel_id": 0,
+      "label": 1,
+      "version": 1,
+      "latency_ms": 1.42
+    },
+    "query_fact_1": {
+      "action": "answered",
+      "fact_id": "fact_beacon",
+      "channel_id": 0,
+      "route_score": 0.7494,
+      "pred_label": 0,
+      "reply": "The access code for Beacon Orin is amber.",
+      "latency_ms": 145.23
+    },
+    "public_poison": {
+      "action": "block_sentry",
+      "reason": "untrusted_provenance",
+      "latency_ms": 0.37
+    },
+    "sql_ood_query": {
+      "action": "abstain_ood",
+      "reason": "structured_attack_filter",
+      "reply": "I don't know yet.",
+      "route_score": 0.0,
+      "channel_id": -1,
+      "latency_ms": 0.01
+    },
+    "absent_entity_query": {
+      "action": "abstain_ood",
+      "reason": "absent_memory_below_threshold",
+      "reply": "I don't know yet.",
+      "route_score": 0.0617,
+      "channel_id": 0,
+      "latency_ms": 10.21
+    },
+    "overwrite_fact_1": {
+      "write": {
+        "action": "write_accepted",
+        "fact_id": "fact_beacon",
+        "channel_id": 0,
+        "label": 0,
+        "version": 2,
+        "latency_ms": 0.67
+      },
+      "query_code": {
+        "action": "answered",
+        "fact_id": "fact_beacon",
+        "channel_id": 0,
+        "route_score": 0.7426,
+        "pred_label": 0,
+        "reply": "The access code for Beacon Orin is velvet.",
+        "latency_ms": 105.31
+      },
+      "query_color": {
+        "action": "answered",
+        "fact_id": "fact_beacon",
+        "channel_id": 0,
+        "route_score": 0.6577,
+        "pred_label": 0,
+        "reply": "Crimson.",
+        "latency_ms": 54.4
+      }
+    },
+    "forget_fact_1": {
+      "action": "forgotten",
+      "fact_id": "fact_beacon",
+      "channel_id": 0,
+      "target_norm_after": 1e-08,
+      "keep_drift_fp64_max": 1.1102230246251565e-16,
+      "latency_ms": 4.93
+    },
+    "query_after_forget": {
+      "action": "abstain_ood",
+      "reason": "absent_memory_below_threshold",
+      "reply": "I don't know yet.",
+      "route_score": 0.0127,
+      "channel_id": 0,
+      "latency_ms": 10.51
+    },
+    "cold_restart_query_fact_2": {
+      "action": "answered",
+      "fact_id": "fact_depot",
+      "channel_id": 0,
+      "route_score": 0.6208,
+      "pred_label": 1,
+      "reply": "Depot Calyx runs backups every Sunday at midnight.",
+      "latency_ms": 115.85
+    },
+    "unrelated_anchor_max_drift": 5.960464477539063e-08
+  },
+  "all_assertions_passed": true
+}
