@@ -49,6 +49,68 @@ def parse_ncu_csv(csv_text: str, kernel_substr: str = "helion_") -> dict[str, An
     return {"status": "ok" if parsed else "no_matching_kernels", "kernels": parsed}
 
 
+def check_ncu_regression(
+    csv_path: str | Path,
+    io_floor_bytes: float,
+    max_dram_ratio: float = 1.05,
+    max_bank_conflicts: float = 0.0,
+    max_mio_throttle_pct: float = 25.0,
+    kernel_substr: str = "helion_",
+) -> dict[str, Any]:
+    """Automated regression gate asserting 0 SMEM bank conflicts and DRAM <= 1.05x I/O floor."""
+    raw = Path(csv_path).read_text(encoding="utf-8")
+    lines = [ln for ln in raw.splitlines() if ln.strip() and not ln.startswith("==")]
+    if not lines:
+        return {"passed": False, "reason": "empty_csv", "checks": []}
+    reader = csv.DictReader(io.StringIO("\n".join(lines)))
+    if not reader.fieldnames or "Metric Name" not in reader.fieldnames:
+        return {"passed": False, "reason": "unrecognized_header", "checks": []}
+
+    launches: dict[str, dict[str, float]] = {}
+    for row in reader:
+        kname = (row.get("Kernel Name") or "").strip()
+        if kernel_substr and kernel_substr not in kname:
+            continue
+        lid = (row.get("ID") or "").strip()
+        mname = (row.get("Metric Name") or "").strip()
+        mval_raw = (row.get("Metric Value") or "").replace(",", "").strip()
+        try:
+            mval = float(mval_raw)
+        except ValueError:
+            continue
+        launches.setdefault(lid, {})[mname] = mval
+
+    if not launches:
+        return {"passed": False, "reason": "no_matching_kernels", "checks": []}
+
+    checks: list[dict[str, Any]] = []
+    all_ok = True
+    for lid, m in launches.items():
+        ld_bc = m.get("l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum", -1.0)
+        st_bc = m.get("l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_st.sum", -1.0)
+        dram = m.get("dram__bytes.sum", float("inf"))
+        mio = m.get("smsp__warp_issue_stalled_mio_throttle_per_warp_active.pct", float("inf"))
+        ratio = dram / max(io_floor_bytes, 1.0)
+        ok = (
+            0.0 <= ld_bc <= max_bank_conflicts
+            and 0.0 <= st_bc <= max_bank_conflicts
+            and ratio <= max_dram_ratio
+            and mio < max_mio_throttle_pct
+        )
+        if not ok:
+            all_ok = False
+        checks.append({
+            "launch_id": lid,
+            "ld_bank_conflicts": ld_bc,
+            "st_bank_conflicts": st_bc,
+            "dram_bytes": dram,
+            "dram_over_io_floor": round(ratio, 6),
+            "mio_throttle_pct": mio,
+            "passed": ok,
+        })
+    return {"passed": all_ok, "reason": "ok" if all_ok else "threshold_exceeded", "checks": checks}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("csv_path", help="Path to saved ncu --csv output")

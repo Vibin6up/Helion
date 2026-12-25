@@ -16,7 +16,7 @@ import torch
 
 from helion.packing import MITOTIC_CHANNEL_BYTES, TIER_SPECS, Tier, Variant
 
-_VARIANT_IDS: dict[Variant, int] = {"s2": 0, "h3": 1, "real": 2}
+_VARIANT_IDS: dict[Variant, int] = {"s2": 0, "h3": 1, "real": 2, "dyt": 3}
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _CSRC_DIR = Path(__file__).resolve().parent / "csrc"
 _BUILD_DIR = _CSRC_DIR / "_build"
@@ -60,7 +60,7 @@ def _parse_ptxas_log(output: str) -> dict[str, Any]:
                 entry["spill_stores"] = int(m_spill.group(1))
                 entry["spill_loads"] = int(m_spill.group(2))
 
-    v_map = {"0": "s2", "1": "h3", "2": "real"}
+    v_map = {"0": "s2", "1": "h3", "2": "real", "3": "dyt"}
     for k in kernels:
         sym = k["symbol"]
         if "helion_f2_mitotic_kernel" in sym:

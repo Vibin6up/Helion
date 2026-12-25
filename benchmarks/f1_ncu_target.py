@@ -11,7 +11,7 @@ from helion.models import HelionF1Module
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--variant", choices=["s2", "h3", "real"], default="s2")
+    parser.add_argument("--variant", choices=["s2", "h3", "real", "dyt"], default="s2")
     parser.add_argument("--tier", choices=["32k", "64k"], default="32k")
     parser.add_argument("--K", type=int, default=16)
     parser.add_argument("--batch", type=int, default=16384)

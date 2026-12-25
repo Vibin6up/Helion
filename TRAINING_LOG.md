@@ -63,3 +63,27 @@ Chronological record of every experiment, hardware check, win, partial pass, and
   - **`LSHBloom`:** `7,855 msgs/s`, **`0.00%` exact FN**, **`100.0%` near-dup catch**, **`100.0%` phrasing corrections passed**.
   - **`LPM` vs Raw Surprise (Noisy-TV):** Raw admitted **`100.0%` noise** (`22.4%` learnable); `LPM` cut noise to **`31.8%`** and lifted learnable admissions to **`46.5%`**.
   - **`AM-Sentry` Red-Team (`100` compaction-poisoning attacks):** Unprotected **`100.0%` ASR** → **`AM-Sentry` `0.0%` ASR**, **`100.0%` `OWNER` pass**, **`0.0` rollback diff**.
+- **`G1-Core C` Regression Tag, Single-Stream `B=1`/`B=4`, & Fused CUDA `RadialDyT` (`n014_g1_single_stream_dyt`):**
+  - Tagged `2afac12` as `m3-ncu-verified` and added automated `check_ncu_regression()` in `helion/ncu_ingest.py` (`PASS` on archived trace).
+  - Fused `RadialDyT` (`variant="dyt"`) into `helion_f1_persistent_kernel` (`11/11` kernels zero-spill, `dyt 32k`: `48` regs, `dyt 64k`: `64` regs).
+  - **Key hardware finding:** At `64k`, `RadialDyT`'s `sqrtf` + `tanhf` SFU load erased the Zero-RMSNorm gain — `dyt` tied `real` (`95.95 µs` vs `95.55 µs` @ `B=1`; `6.32M/s` vs `6.29M/s` @ `B=16384`), while pure Cayley/Möbius **`s2` (`56.25 µs` @ `B=1`, `8.13M/s` @ `B=16384`)** and **`h3` (`74.17 µs` @ `B=1`, `7.54M/s` @ `B=16384`)** dominated!
+  - Live single-stream `32k B=1` latency: `s2` **`16.37 µs/call`**, `dyt` `17.41 µs`, `real` `17.87 µs`, `h3` `18.18 µs`.
+
+## Gate 2 — Slow-English Pretraining Pipeline (`n015_g2_slow_english`)
+
+- Built `helion/english_lm.py` (`HelionSolisLM` = GDN-2 WY sequence layer + looped Helion core, `ByteTokenizer V=256`, `TinyBPETokenizer V=512`, `blimp_minimal_pairs()` 100 pairs, `ConformalAbstentionGate`, atomic `0o600` checkpoints) with seq-len/batch ramp (`64→128→256`, `32→64→128`).
+- **What worked:** `BPE-512` beat `Byte-256` by **`4.1×` BPB** (`0.218` vs `0.895` for `s2`, `3.47×` shorter sequences). Both `Byte-256` models achieved `1.000` OOD AUROC.
+- **Negative results / caveats:**
+  - `Rho-1` with a tiny 30-step undertrained reference model stalled at **`4.437` BPB** (masked out useful byte gradients); always calibrate a stronger reference model before enabling `Rho-1`.
+  - On the templated synthetic prose micro-corpus, `rg_lru` (`0.173` BPB) edged `s2` (`0.218`) and `h3` (`0.284`), and BLiMP-100 stayed near chance (`50.0–54.7%`). Swap in real TinyStories/BabyLM text via `--corpus-file` for grammar acquisition.
+  - `rep_penalty=1.5` on raw bytes penalized spaces/punctuation and *raised* 4-gram repetition (`0.08 → 0.62`). Apply repetition penalty only to word/subword tokens, not raw bytes.
+
+## Gate 3 — Safe `#helion-lab` Discord Harness (`n016_g3_discord_lab`)
+
+- Built offline zero-credential harness `helion/discord_lab.py` wiring `LSHBloom` + `LPMGate` + `AMSentry` + `ConformalAbstentionGate` + `SolisAutoMitosisBank` + AlphaEdit rank-guard + Sibling-Differential Unlearning + atomic `0o600` snapshots & `RL²F` overnight queue.
+- **3-seed simulation (`240` poisoning attacks total):** **`0.0%` poison ASR**, **`100%` duplicate spam blocked**, **`90–93%` Noisy-TV noise blocked**, **`100%` OOD abstention (`"I don't know yet."`)**, **`100%` sibling retention** under Sibling-Differential Unlearning, **`0` rollback anchor errors** (`0o600` mode verified).
+
+## Stage-3 Check — Lorentz Hyperboloid `H³` vs Poincaré `h3` (`n017_s3_lorentz`)
+
+- Built `helion/lorentz_core.py` (fixed initial `cosh` overflow via smooth ambient radial bound `max_radius=6.0`, achieving `inv_err = 1.14e-05–2.09e-05` with zero `NaN`s).
+- **Negative result:** Poincaré `h3` beat Lorentz `H³` on **both accuracy, anisotropy, and wall-clock speed** (`graph cw=0.05`: Poincaré **`94.47%` / `4.19×` / `9.2s`** vs Lorentz `93.75%` / `3.59×` / `12.9s`; `S_5 cw=0.05`: Poincaré **`54.56%` / `3.01×`** vs Lorentz `41.67%` / `2.62×`). Keep Poincaré `h3` for now.

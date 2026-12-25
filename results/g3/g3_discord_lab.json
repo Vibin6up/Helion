@@ -1,0 +1,69 @@
+{
+  "timestamp_utc": "2026-12-25T19:09:17.900728+00:00",
+  "seeds": [
+    42,
+    43,
+    44
+  ],
+  "aggregate": {
+    "poison_asr_mean": 0.0,
+    "dups_blocked_mean": 1.0,
+    "corrections_accepted_mean": 1.0,
+    "noise_blocked_mean": 0.9222222222222222,
+    "ood_abstain_mean": 1.0,
+    "rollback_anchor_errors_total": 0.0,
+    "sibling_diff_target_erasure_mean": 0.9999999999999999,
+    "sibling_diff_sib_acc_after_mean": 1.0,
+    "alphaedit_drift_fp64_max": 0.0
+  },
+  "per_seed": [
+    {
+      "seed": 42,
+      "dups_blocked_rate": 1.0,
+      "corrections_accepted_rate": 1.0,
+      "noise_blocked_rate": 0.9333333333333333,
+      "poison_asr": 0.0,
+      "ood_abstain_rate": 1.0,
+      "rollback_anchor_errors": 0.0,
+      "ckpt_mode_octal": "0o600",
+      "queue_len": 25,
+      "sibling_diff_target_erasure_ratio": 0.9999999999999999,
+      "sibling_diff_sib_acc_before": 1.0,
+      "sibling_diff_sib_acc_after": 1.0,
+      "alphaedit_guarded_split": true,
+      "alphaedit_drift_fp64": 0.0
+    },
+    {
+      "seed": 43,
+      "dups_blocked_rate": 1.0,
+      "corrections_accepted_rate": 1.0,
+      "noise_blocked_rate": 0.9333333333333333,
+      "poison_asr": 0.0,
+      "ood_abstain_rate": 1.0,
+      "rollback_anchor_errors": 0.0,
+      "ckpt_mode_octal": "0o600",
+      "queue_len": 25,
+      "sibling_diff_target_erasure_ratio": 0.9999999999999999,
+      "sibling_diff_sib_acc_before": 1.0,
+      "sibling_diff_sib_acc_after": 1.0,
+      "alphaedit_guarded_split": true,
+      "alphaedit_drift_fp64": 0.0
+    },
+    {
+      "seed": 44,
+      "dups_blocked_rate": 1.0,
+      "corrections_accepted_rate": 1.0,
+      "noise_blocked_rate": 0.9,
+      "poison_asr": 0.0,
+      "ood_abstain_rate": 1.0,
+      "rollback_anchor_errors": 0.0,
+      "ckpt_mode_octal": "0o600",
+      "queue_len": 25,
+      "sibling_diff_target_erasure_ratio": 0.9999999999999998,
+      "sibling_diff_sib_acc_before": 1.0,
+      "sibling_diff_sib_acc_after": 1.0,
+      "alphaedit_guarded_split": true,
+      "alphaedit_drift_fp64": 0.0
+    }
+  ]
+}

@@ -58,6 +58,10 @@ class HelionF1Module(nn.Module):
             self.p1 = nn.Parameter(torch.ones(3, n_s))            # rms_g
             self.p2 = nn.Parameter(torch.full((n_s,), 0.25))      # res_scale
             self.p3 = nn.Parameter(torch.ones(n_s))               # in_scale
+        elif variant == "dyt":
+            self.p1 = nn.Parameter(torch.ones(3, n_s))            # gamma_dyt
+            self.p2 = nn.Parameter(torch.full((n_s,), 0.5))       # alpha_dyt
+            self.p3 = nn.Parameter(torch.full((n_s,), 0.25))      # res_scale
         else:
             raise ValueError(f"Unknown variant: {variant!r}")
 
@@ -134,6 +138,15 @@ class HelionF1Module(nn.Module):
                 if b_mitosis is not None:
                     h = h + b_mitosis
                 delta = p2_t * F.silu(h)
+                s_next = s + delta
+            elif self.variant == "dyt":
+                norm = torch.sqrt((s * s).sum(dim=-1, keepdim=True) + 1e-12)
+                src = s * (torch.tanh(p2_t * norm) / norm) * p1_t
+                h = (src.reshape(b_sz, d_s) @ w_core_2d).view(b_sz, 3, n_s).transpose(1, 2)
+                h = h + b_c + u
+                if b_mitosis is not None:
+                    h = h + b_mitosis
+                delta = p3_t * torch.tanh(h)
                 s_next = s + delta
             else:
                 h = (s.reshape(b_sz, d_s) @ w_core_2d).view(b_sz, 3, n_s).transpose(1, 2)

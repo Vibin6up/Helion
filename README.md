@@ -7,9 +7,9 @@ Helion pins a tiny (`32 KiB` or `64 KiB`) Zero-RMSNorm looped spinor core in L1/
 ## Kernels (All 9/9 Zero-Spill on `SM_86`)
 
 - **`helion_f1_persistent_kernel` (`32k`: 4 warps × 2 CTAs/SM; `64k`: 8 warps × 1 CTA/SM):**
-  - `s2` (Cayley-LLG, Zero-RMSNorm), `h3` (Poincaré Ball, Zero-RMSNorm), `real` (Looped Residual + SiLU + `RMSNorm` control).
+  - `s2` (Cayley-LLG, Zero-RMSNorm), `h3` (Poincaré Ball, Zero-RMSNorm), `real` (Looped Residual + SiLU + `RMSNorm` control), `dyt` (Radial DyT, Gate 1 trial).
   - Exact byte budgets (`32,768 B` and `65,536 B`), `cp.async.cg.shared.global` load, register-level `__shfl_xor_sync` adaptive halting.
-  - `ptxas`: `0` spill stores, `0` spill loads, `0` stack bytes (`32k`: `47–48` regs, `64k`: `64` regs).
+  - `ptxas`: **11/11 kernels** (8 `f1` + 3 `f2_mitotic`), `0` spill stores, `0` spill loads, `0` stack bytes (`32k`: `47–48` regs, `64k`: `64` regs). Regression anchor tag: `m3-ncu-verified` (`2afac12`).
 - **`helion_f2_mitotic_kernel` (`48k_mitotic`: `32 KiB` core + `16 KiB` active L2 channel, 4 warps × 2 CTAs/SM):**
   - Single-pass `cp.async` staging of core + active channel into `49,152 B` SMEM; `48` regs, `0` spills.
 
@@ -62,6 +62,10 @@ PYTHONPATH=. python3 benchmarks/m3_s5_and_othello8.py
 PYTHONPATH=. python3 benchmarks/g1_core_trials.py
 PYTHONPATH=. python3 benchmarks/g1_solis_trials.py
 PYTHONPATH=. python3 benchmarks/g1_safety_trials.py
+PYTHONPATH=. python3 benchmarks/g1_single_stream_bench.py
+PYTHONPATH=. python3 benchmarks/g2_slow_english.py
+PYTHONPATH=. python3 benchmarks/g3_discord_lab_sim.py
+PYTHONPATH=. python3 benchmarks/s3_lorentz_check.py
 ```
 
 ### Hardware Profiler Lock-In (`ncu` — Verified)
@@ -81,4 +85,17 @@ sudo env PYTHONPATH=".:$HOME/.local/lib/python3.14/site-packages" \
   --metrics lts__t_bytes.sum,dram__bytes.sum,l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum,l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_st.sum,smsp__warp_issue_stalled_mio_throttle_per_warp_active.pct,lts__t_sector_hit_rate.pct \
   --csv python3 benchmarks/f1_ncu_target.py --variant s2 --tier 64k --K 16 --batch 16384 > ncu_m3.csv
 PYTHONPATH=. python3 -m helion.ncu_ingest ncu_m3.csv --node-id n_ncu_verified
+```
+
+Optional Gate 1 follow-up traces (`RadialDyT` SFU/XU stall check & single-stream `B=1`):
+
+```bash
+sudo env PYTHONPATH=".:$HOME/.local/lib/python3.14/site-packages" \
+  /usr/local/cuda/bin/ncu \
+  --metrics lts__t_bytes.sum,dram__bytes.sum,l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum,l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_st.sum,smsp__warp_issue_stalled_mio_throttle_per_warp_active.pct,smsp__warp_issue_stalled_math_pipe_throttle_per_warp_active.pct,lts__t_sector_hit_rate.pct \
+  --csv python3 benchmarks/f1_ncu_target.py --variant dyt --tier 64k --K 16 --batch 16384 > ncu_dyt.csv
+sudo env PYTHONPATH=".:$HOME/.local/lib/python3.14/site-packages" \
+  /usr/local/cuda/bin/ncu \
+  --metrics lts__t_bytes.sum,dram__bytes.sum,l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum,l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_st.sum,smsp__warp_issue_stalled_mio_throttle_per_warp_active.pct,lts__t_sector_hit_rate.pct \
+  --csv python3 benchmarks/f1_ncu_target.py --variant s2 --tier 64k --K 16 --batch 1 > ncu_b1.csv
 ```

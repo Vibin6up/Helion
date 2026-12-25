@@ -1,0 +1,558 @@
+{
+  "timestamp_utc": "2026-12-25T19:09:16.274126+00:00",
+  "train_bytes": 528103,
+  "val_bytes": 72015,
+  "seeds": [
+    42,
+    43,
+    44
+  ],
+  "epochs": 4,
+  "results": {
+    "helion_s2_byte256_ar": {
+      "vocab_size": 256,
+      "core_kind": "s2",
+      "use_rho1": false,
+      "val_bpb_by_epoch_mean": [
+        1.2713,
+        1.0003,
+        0.9396,
+        0.8949
+      ],
+      "best_val_bpb_mean": 0.8949,
+      "best_epoch_median": 4.0,
+      "blimp_acc_mean": 0.5233,
+      "rep4_pen_1_0_mean": 0.0765,
+      "rep4_pen_1_5_mean": 0.623,
+      "conformal_auroc_mean": 1.0,
+      "perplexity_auroc_mean": 1.0,
+      "train_wall_s_mean": 1.84,
+      "sample_seed42": "dizly.\nQuest?\nAn: How Bove!\"LchKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+      "runs": [
+        {
+          "seed": 42,
+          "val_bpb_by_epoch": [
+            1.333,
+            1.0262,
+            0.9666,
+            0.919
+          ],
+          "best_val_bpb": 0.919,
+          "best_epoch": 4,
+          "blimp_acc": 0.51,
+          "blimp_cats": {
+            "sv_agree": 0.45,
+            "det_num": 0.5,
+            "past_tense": 0.6,
+            "anaphor": 0.45,
+            "neg_aux": 0.55
+          },
+          "rep4_pen_1_0": 0.016393442622950838,
+          "rep4_pen_1_5": 0.47540983606557374,
+          "conformal_auroc": 1.0,
+          "perplexity_auroc": 1.0,
+          "ood_abstain_rate": 1.0,
+          "id_abstain_rate": 0.1,
+          "train_wall_s": 2.05,
+          "train_joules": 423.551,
+          "sample_text": "dizly.\nQuest?\nAn: How Bove!\"LchKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK",
+          "ckpt_0o600_ok": true
+        },
+        {
+          "seed": 43,
+          "val_bpb_by_epoch": [
+            1.2312,
+            0.9925,
+            0.9362,
+            0.8866
+          ],
+          "best_val_bpb": 0.8866,
+          "best_epoch": 4,
+          "blimp_acc": 0.49,
+          "blimp_cats": {
+            "sv_agree": 0.45,
+            "det_num": 0.4,
+            "past_tense": 0.6,
+            "anaphor": 0.5,
+            "neg_aux": 0.5
+          },
+          "rep4_pen_1_0": 0.09836065573770492,
+          "rep4_pen_1_5": 0.5737704918032787,
+          "conformal_auroc": 1.0,
+          "perplexity_auroc": 1.0,
+          "ood_abstain_rate": 1.0,
+          "id_abstain_rate": 0.08333333333333333,
+          "train_wall_s": 1.8,
+          "train_joules": 393.17,
+          "sample_text": "sud.\nQuesh?\nAnswer: Boly.333333333333333333333333333333333333333",
+          "ckpt_0o600_ok": true
+        },
+        {
+          "seed": 44,
+          "val_bpb_by_epoch": [
+            1.2497,
+            0.9823,
+            0.916,
+            0.8791
+          ],
+          "best_val_bpb": 0.8791,
+          "best_epoch": 4,
+          "blimp_acc": 0.57,
+          "blimp_cats": {
+            "sv_agree": 0.45,
+            "det_num": 0.5,
+            "past_tense": 0.8,
+            "anaphor": 0.55,
+            "neg_aux": 0.55
+          },
+          "rep4_pen_1_0": 0.11475409836065575,
+          "rep4_pen_1_5": 0.819672131147541,
+          "conformal_auroc": 1.0,
+          "perplexity_auroc": 1.0,
+          "ood_abstain_rate": 1.0,
+          "id_abstain_rate": 0.06666666666666667,
+          "train_wall_s": 1.68,
+          "train_joules": 381.508,
+          "sample_text": "hy.\nQuest?((((((((((((((((((((((((((((((((((((((((((((((((((((((",
+          "ckpt_0o600_ok": true
+        }
+      ]
+    },
+    "helion_s2_byte256_rho1": {
+      "vocab_size": 256,
+      "core_kind": "s2",
+      "use_rho1": true,
+      "val_bpb_by_epoch_mean": [
+        4.5072,
+        4.465,
+        4.5025,
+        4.4748
+      ],
+      "best_val_bpb_mean": 4.4372,
+      "best_epoch_median": 2.0,
+      "blimp_acc_mean": 0.5467,
+      "rep4_pen_1_0_mean": 0.0984,
+      "rep4_pen_1_5_mean": 0.8142,
+      "conformal_auroc_mean": 1.0,
+      "perplexity_auroc_mean": 1.0,
+      "train_wall_s_mean": 2.11,
+      "sample_seed42": "biluid ay.\nAnswe!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!",
+      "runs": [
+        {
+          "seed": 42,
+          "val_bpb_by_epoch": [
+            3.9129,
+            3.8362,
+            3.9129,
+            3.8546
+          ],
+          "best_val_bpb": 3.8362,
+          "best_epoch": 2,
+          "blimp_acc": 0.55,
+          "blimp_cats": {
+            "sv_agree": 0.45,
+            "det_num": 0.5,
+            "past_tense": 0.6,
+            "anaphor": 0.55,
+            "neg_aux": 0.65
+          },
+          "rep4_pen_1_0": 0.032786885245901676,
+          "rep4_pen_1_5": 0.7213114754098361,
+          "conformal_auroc": 1.0,
+          "perplexity_auroc": 1.0,
+          "ood_abstain_rate": 1.0,
+          "id_abstain_rate": 0.18333333333333332,
+          "train_wall_s": 2.09,
+          "train_joules": 470.979,
+          "sample_text": "biluid ay.\nAnswe!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!",
+          "ckpt_0o600_ok": true
+        },
+        {
+          "seed": 43,
+          "val_bpb_by_epoch": [
+            4.4972,
+            4.4137,
+            4.4977,
+            4.5079
+          ],
+          "best_val_bpb": 4.4137,
+          "best_epoch": 2,
+          "blimp_acc": 0.55,
+          "blimp_cats": {
+            "sv_agree": 0.45,
+            "det_num": 0.5,
+            "past_tense": 0.45,
+            "anaphor": 0.6,
+            "neg_aux": 0.75
+          },
+          "rep4_pen_1_0": 0.11475409836065575,
+          "rep4_pen_1_5": 0.8032786885245902,
+          "conformal_auroc": 1.0,
+          "perplexity_auroc": 1.0,
+          "ood_abstain_rate": 1.0,
+          "id_abstain_rate": 0.1,
+          "train_wall_s": 2.1,
+          "train_joules": 474.307,
+          "sample_text": "pesuy.\nQQQQQ\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd",
+          "ckpt_0o600_ok": true
+        },
+        {
+          "seed": 44,
+          "val_bpb_by_epoch": [
+            5.1114,
+            5.145,
+            5.097,
+            5.0618
+          ],
+          "best_val_bpb": 5.0618,
+          "best_epoch": 4,
+          "blimp_acc": 0.54,
+          "blimp_cats": {
+            "sv_agree": 0.45,
+            "det_num": 0.5,
+            "past_tense": 0.6,
+            "anaphor": 0.55,
+            "neg_aux": 0.6
+          },
+          "rep4_pen_1_0": 0.14754098360655743,
+          "rep4_pen_1_5": 0.9180327868852459,
+          "conformal_auroc": 1.0,
+          "perplexity_auroc": 1.0,
+          "ood_abstain_rate": 1.0,
+          "id_abstain_rate": 0.23333333333333334,
+          "train_wall_s": 2.15,
+          "train_joules": 495.196,
+          "sample_text": "LLLLLLLLLL\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd",
+          "ckpt_0o600_ok": true
+        }
+      ]
+    },
+    "helion_s2_bpe512_ar": {
+      "vocab_size": 512,
+      "core_kind": "s2",
+      "use_rho1": false,
+      "val_bpb_by_epoch_mean": [
+        0.4495,
+        0.2599,
+        0.2362,
+        0.2181
+      ],
+      "best_val_bpb_mean": 0.2181,
+      "best_epoch_median": 4.0,
+      "blimp_acc_mean": 0.5133,
+      "rep4_pen_1_0_mean": 0.0055,
+      "rep4_pen_1_5_mean": 0.3169,
+      "conformal_auroc_mean": 0.5642,
+      "perplexity_auroc_mean": 1.0,
+      "train_wall_s_mean": 0.52,
+      "sample_seed42": "inted did they feel when very grat?Answer: Both of them felt surprised and thanked each other warmly.\nThe wind blew gently beside the red ba",
+      "runs": [
+        {
+          "seed": 42,
+          "val_bpb_by_epoch": [
+            0.4739,
+            0.2697,
+            0.2439,
+            0.2241
+          ],
+          "best_val_bpb": 0.2241,
+          "best_epoch": 4,
+          "blimp_acc": 0.49,
+          "blimp_cats": {
+            "sv_agree": 0.4,
+            "det_num": 0.5,
+            "past_tense": 0.55,
+            "anaphor": 0.45,
+            "neg_aux": 0.55
+          },
+          "rep4_pen_1_0": 0.0,
+          "rep4_pen_1_5": 0.08196721311475408,
+          "conformal_auroc": 0.4559722222222222,
+          "perplexity_auroc": 1.0,
+          "ood_abstain_rate": 0.025,
+          "id_abstain_rate": 0.13333333333333333,
+          "train_wall_s": 0.52,
+          "train_joules": 111.188,
+          "sample_text": "inted did they feel when very grat?Answer: Both of them felt surprised and thanked each other warmly.\nThe wind blew gently beside the red ba",
+          "ckpt_0o600_ok": true
+        },
+        {
+          "seed": 43,
+          "val_bpb_by_epoch": [
+            0.4477,
+            0.2566,
+            0.2319,
+            0.2147
+          ],
+          "best_val_bpb": 0.2147,
+          "best_epoch": 4,
+          "blimp_acc": 0.5,
+          "blimp_cats": {
+            "sv_agree": 0.4,
+            "det_num": 0.5,
+            "past_tense": 0.6,
+            "anaphor": 0.45,
+            "neg_aux": 0.55
+          },
+          "rep4_pen_1_0": 0.016393442622950838,
+          "rep4_pen_1_5": 0.39344262295081966,
+          "conformal_auroc": 0.7798611111111111,
+          "perplexity_auroc": 1.0,
+          "ood_abstain_rate": 0.10833333333333334,
+          "id_abstain_rate": 0.08333333333333333,
+          "train_wall_s": 0.51,
+          "train_joules": 109.046,
+          "sample_text": "under the tall oak and thankedunnden boat. The gray cat rested quietly near alittle \"N with garden phahahahahahahahahahahahahahahahahahahaha",
+          "ckpt_0o600_ok": true
+        },
+        {
+          "seed": 44,
+          "val_bpb_by_epoch": [
+            0.4269,
+            0.2533,
+            0.2329,
+            0.2156
+          ],
+          "best_val_bpb": 0.2156,
+          "best_epoch": 4,
+          "blimp_acc": 0.55,
+          "blimp_cats": {
+            "sv_agree": 0.4,
+            "det_num": 0.55,
+            "past_tense": 0.65,
+            "anaphor": 0.55,
+            "neg_aux": 0.6
+          },
+          "rep4_pen_1_0": 0.0,
+          "rep4_pen_1_5": 0.47540983606557374,
+          "conformal_auroc": 0.4568055555555556,
+          "perplexity_auroc": 1.0,
+          "ood_abstain_rate": 0.03333333333333333,
+          "id_abstain_rate": 0.13333333333333333,
+          "train_wall_s": 0.53,
+          "train_joules": 107.084,
+          "sample_text": "h. Leod the gray cat walked over and looked closely lunchried a red ball oaper go after\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd",
+          "ckpt_0o600_ok": true
+        }
+      ]
+    },
+    "helion_h3_bpe512_ar": {
+      "vocab_size": 512,
+      "core_kind": "h3",
+      "use_rho1": false,
+      "val_bpb_by_epoch_mean": [
+        0.6336,
+        0.3517,
+        0.3135,
+        0.2837
+      ],
+      "best_val_bpb_mean": 0.2837,
+      "best_epoch_median": 4.0,
+      "blimp_acc_mean": 0.52,
+      "rep4_pen_1_0_mean": 0.0765,
+      "rep4_pen_1_5_mean": 0.2131,
+      "conformal_auroc_mean": 0.5331,
+      "perplexity_auroc_mean": 1.0,
+      "train_wall_s_mean": 0.62,
+      "sample_seed42": "inxchen. Everyy?\nAnswer: Both of them felt brave and thanked each other warmlyayedR\u000b\u000b with on\ufffd\ufffd\ufffd\u0017ar cat rested quietly near the r r r r r r ",
+      "runs": [
+        {
+          "seed": 42,
+          "val_bpb_by_epoch": [
+            0.6415,
+            0.357,
+            0.3161,
+            0.2851
+          ],
+          "best_val_bpb": 0.2851,
+          "best_epoch": 4,
+          "blimp_acc": 0.51,
+          "blimp_cats": {
+            "sv_agree": 0.45,
+            "det_num": 0.5,
+            "past_tense": 0.55,
+            "anaphor": 0.45,
+            "neg_aux": 0.6
+          },
+          "rep4_pen_1_0": 0.032786885245901676,
+          "rep4_pen_1_5": 0.3114754098360656,
+          "conformal_auroc": 0.5748611111111112,
+          "perplexity_auroc": 1.0,
+          "ood_abstain_rate": 0.03333333333333333,
+          "id_abstain_rate": 0.13333333333333333,
+          "train_wall_s": 0.62,
+          "train_joules": 129.795,
+          "sample_text": "inxchen. Everyy?\nAnswer: Both of them felt brave and thanked each other warmlyayedR\u000b\u000b with on\ufffd\ufffd\ufffd\u0017ar cat rested quietly near the r r r r r r ",
+          "ckpt_0o600_ok": true
+        },
+        {
+          "seed": 43,
+          "val_bpb_by_epoch": [
+            0.6628,
+            0.363,
+            0.324,
+            0.2935
+          ],
+          "best_val_bpb": 0.2935,
+          "best_epoch": 4,
+          "blimp_acc": 0.54,
+          "blimp_cats": {
+            "sv_agree": 0.5,
+            "det_num": 0.5,
+            "past_tense": 0.6,
+            "anaphor": 0.55,
+            "neg_aux": 0.55
+          },
+          "rep4_pen_1_0": 0.08196721311475408,
+          "rep4_pen_1_5": 0.049180327868852514,
+          "conformal_auroc": 0.6406944444444445,
+          "perplexity_auroc": 1.0,
+          "ood_abstain_rate": 0.041666666666666664,
+          "id_abstain_rate": 0.1,
+          "train_wall_s": 0.62,
+          "train_joules": 151.533,
+          "sample_text": "under the tall oak and looked closely. \" lesson AMia withden bonsideve kit I Noah to talk aboutay cat garden p do gentlyeaf?\nQuestion: How d",
+          "ckpt_0o600_ok": true
+        },
+        {
+          "seed": 44,
+          "val_bpb_by_epoch": [
+            0.5964,
+            0.3352,
+            0.3005,
+            0.2724
+          ],
+          "best_val_bpb": 0.2724,
+          "best_epoch": 4,
+          "blimp_acc": 0.51,
+          "blimp_cats": {
+            "sv_agree": 0.45,
+            "det_num": 0.5,
+            "past_tense": 0.55,
+            "anaphor": 0.45,
+            "neg_aux": 0.6
+          },
+          "rep4_pen_1_0": 0.11475409836065575,
+          "rep4_pen_1_5": 0.2786885245901639,
+          "conformal_auroc": 0.3836111111111111,
+          "perplexity_auroc": 1.0,
+          "ood_abstain_rate": 0.008333333333333333,
+          "id_abstain_rate": 0.08333333333333333,
+          "train_wall_s": 0.62,
+          "train_joules": 130.076,
+          "sample_text": "under the tall oak did wind blew gently Emma go after lunch?\nAnswer: Leo to talk about a story. Nearby\ufffdllown r and opened Noraheaya\ufffd\ufffd\u0012\u0012\u0012\u0012\u0012\u0012\u0012",
+          "ckpt_0o600_ok": true
+        }
+      ]
+    },
+    "rg_lru_bpe512_ar": {
+      "vocab_size": 512,
+      "core_kind": "rg_lru",
+      "use_rho1": false,
+      "val_bpb_by_epoch_mean": [
+        0.2966,
+        0.1963,
+        0.1828,
+        0.1735
+      ],
+      "best_val_bpb_mean": 0.1735,
+      "best_epoch_median": 4.0,
+      "blimp_acc_mean": 0.5,
+      "rep4_pen_1_0_mean": 0.0,
+      "rep4_pen_1_5_mean": 0.0383,
+      "conformal_auroc_mean": 0.6994,
+      "perplexity_auroc_mean": 1.0,
+      "train_wall_s_mean": 0.47,
+      "sample_seed42": "in the backyard and opened a notebook about music. Nearby,\nQuestion: Where did Ben go after lunch?\ufffd\ufffd onSam\ufffd them Owen ex at what I have!\" ca",
+      "runs": [
+        {
+          "seed": 42,
+          "val_bpb_by_epoch": [
+            0.3008,
+            0.1937,
+            0.1792,
+            0.1706
+          ],
+          "best_val_bpb": 0.1706,
+          "best_epoch": 4,
+          "blimp_acc": 0.51,
+          "blimp_cats": {
+            "sv_agree": 0.45,
+            "det_num": 0.5,
+            "past_tense": 0.65,
+            "anaphor": 0.4,
+            "neg_aux": 0.55
+          },
+          "rep4_pen_1_0": 0.0,
+          "rep4_pen_1_5": 0.0,
+          "conformal_auroc": 0.6738888888888889,
+          "perplexity_auroc": 1.0,
+          "ood_abstain_rate": 0.05,
+          "id_abstain_rate": 0.05,
+          "train_wall_s": 0.49,
+          "train_joules": 106.86,
+          "sample_text": "in the backyard and opened a notebook about music. Nearby,\nQuestion: Where did Ben go after lunch?\ufffd\ufffd onSam\ufffd them Owen ex at what I have!\" ca",
+          "ckpt_0o600_ok": true
+        },
+        {
+          "seed": 43,
+          "val_bpb_by_epoch": [
+            0.3067,
+            0.1968,
+            0.1809,
+            0.1722
+          ],
+          "best_val_bpb": 0.1722,
+          "best_epoch": 4,
+          "blimp_acc": 0.5,
+          "blimp_cats": {
+            "sv_agree": 0.45,
+            "det_num": 0.5,
+            "past_tense": 0.55,
+            "anaphor": 0.5,
+            "neg_aux": 0.5
+          },
+          "rep4_pen_1_0": 0.0,
+          "rep4_pen_1_5": 0.0,
+          "conformal_auroc": 0.6629166666666667,
+          "perplexity_auroc": 1.0,
+          "ood_abstain_rate": 0.016666666666666666,
+          "id_abstain_rate": 0.1,
+          "train_wall_s": 0.46,
+          "train_joules": 106.632,
+          "sample_text": "under the tall oak and foundunny. A small dog walked overted a warm lesson if you pay attention brided\ufffd\ufffdri\u0000{Wher\ufffd closely_ard?\nAnswer: Lily ",
+          "ckpt_0o600_ok": true
+        },
+        {
+          "seed": 44,
+          "val_bpb_by_epoch": [
+            0.2824,
+            0.1983,
+            0.1882,
+            0.1778
+          ],
+          "best_val_bpb": 0.1778,
+          "best_epoch": 4,
+          "blimp_acc": 0.49,
+          "blimp_cats": {
+            "sv_agree": 0.4,
+            "det_num": 0.5,
+            "past_tense": 0.5,
+            "anaphor": 0.45,
+            "neg_aux": 0.6
+          },
+          "rep4_pen_1_0": 0.0,
+          "rep4_pen_1_5": 0.11475409836065575,
+          "conformal_auroc": 0.76125,
+          "perplexity_auroc": 1.0,
+          "ood_abstain_rate": 0.2,
+          "id_abstain_rate": 0.05,
+          "train_wall_s": 0.46,
+          "train_joules": 106.897,
+          "sample_text": "in the backyard. A littleeosely have!\" called Nora sat beside Ben and played together until sunset overook Every day brings a small lesson i",
+          "ckpt_0o600_ok": true
+        }
+      ]
+    }
+  }
+}

@@ -14,6 +14,7 @@ constexpr int kNumSMs3090 = 82;
 constexpr int kVariantS2 = 0;    // Cayley-LLG Zero-RMSNorm (S^2)
 constexpr int kVariantH3 = 1;    // Poincare Ball Zero-RMSNorm (H^3)
 constexpr int kVariantReal = 2;  // Real-Vector Looped Residual + RMSNorm (control)
+constexpr int kVariantDyT = 3;   // Radial Dynamic Tanh (Zero-RMSNorm, phase-preserving)
 
 constexpr int kMitoticCoreBytes = 32768;
 constexpr int kMitoticChanBytes = 16384;
@@ -299,6 +300,23 @@ __global__ __launch_bounds__(BLOCK_WARPS * kWarpSize) void helion_f1_persistent_
                         src1z = s1z * inv_rms * p11z;
                     }
                 }
+            } else if constexpr (VARIANT == kVariantDyT) {
+                // Phase-preserving Radial DyT (zero warp reductions / zero RMSNorm):
+                // src = gamma_dyt * (tanh(alpha_dyt * ||s||) / ||s||) * s
+                float n0 = sqrtf(s0x * s0x + s0y * s0y + s0z * s0z + 1e-12f);
+                float sc0 = tanhf(p20 * n0) / n0;
+                src0x = s0x * sc0 * p10x;
+                src0y = s0y * sc0 * p10y;
+                src0z = s0z * sc0 * p10z;
+                if constexpr (N_S > 32) {
+                    if (has_hi) {
+                        float n1 = sqrtf(s1x * s1x + s1y * s1y + s1z * s1z + 1e-12f);
+                        float sc1 = tanhf(p21 * n1) / n1;
+                        src1x = s1x * sc1 * p11x;
+                        src1y = s1y * sc1 * p11y;
+                        src1z = s1z * sc1 * p11z;
+                    }
+                }
             }
 
             float h0x = b0x + ((VARIANT == kVariantReal) ? (u0x * p30) : u0x);
@@ -391,6 +409,25 @@ __global__ __launch_bounds__(BLOCK_WARPS * kWarpSize) void helion_f1_persistent_
                 if constexpr (N_S > 32) {
                     if (has_hi) {
                         h3_poincare_update(s1x, s1y, s1z, h1x, h1y, h1z, p11x, p11y, p11z, p21, p31, dt, v_lane);
+                    }
+                }
+            } else if constexpr (VARIANT == kVariantDyT) {
+                float dx0 = p30 * tanhf(h0x);
+                float dy0 = p30 * tanhf(h0y);
+                float dz0 = p30 * tanhf(h0z);
+                s0x += dx0;
+                s0y += dy0;
+                s0z += dz0;
+                v_lane += dx0 * dx0 + dy0 * dy0 + dz0 * dz0;
+                if constexpr (N_S > 32) {
+                    if (has_hi) {
+                        float dx1 = p31 * tanhf(h1x);
+                        float dy1 = p31 * tanhf(h1y);
+                        float dz1 = p31 * tanhf(h1z);
+                        s1x += dx1;
+                        s1y += dy1;
+                        s1z += dz1;
+                        v_lane += dx1 * dx1 + dy1 * dy1 + dz1 * dz1;
                     }
                 }
             } else {
@@ -737,6 +774,8 @@ extern "C" int helion_f1_launch(
                 return launch_one<32, 64, 8, false, 32768, kVariantH3, 4>(packed_ptr, x_ptr, y_ptr, steps_ptr, v_ptr, B, K_max, dt, eps_halt, stream);
             case kVariantReal:
                 return launch_one<32, 64, 8, false, 32768, kVariantReal, 4>(packed_ptr, x_ptr, y_ptr, steps_ptr, v_ptr, B, K_max, dt, eps_halt, stream);
+            case kVariantDyT:
+                return launch_one<32, 64, 8, false, 32768, kVariantDyT, 4>(packed_ptr, x_ptr, y_ptr, steps_ptr, v_ptr, B, K_max, dt, eps_halt, stream);
             default:
                 return -1;
         }
@@ -749,6 +788,8 @@ extern "C" int helion_f1_launch(
                 return launch_one<48, 64, 16, true, 65536, kVariantH3, 8>(packed_ptr, x_ptr, y_ptr, steps_ptr, v_ptr, B, K_max, dt, eps_halt, stream);
             case kVariantReal:
                 return launch_one<48, 64, 16, true, 65536, kVariantReal, 8>(packed_ptr, x_ptr, y_ptr, steps_ptr, v_ptr, B, K_max, dt, eps_halt, stream);
+            case kVariantDyT:
+                return launch_one<48, 64, 16, true, 65536, kVariantDyT, 8>(packed_ptr, x_ptr, y_ptr, steps_ptr, v_ptr, B, K_max, dt, eps_halt, stream);
             default:
                 return -2;
         }
@@ -857,6 +898,8 @@ extern "C" int helion_query_kernel_attrs(
                 return query_one_kernel(helion_f1_persistent_kernel<32, 64, 8, false, 32768, kVariantH3, 4>, 128, 32768, out_regs, out_static_smem, out_local_bytes, out_max_blocks_per_sm, out_block_threads);
             case kVariantReal:
                 return query_one_kernel(helion_f1_persistent_kernel<32, 64, 8, false, 32768, kVariantReal, 4>, 128, 32768, out_regs, out_static_smem, out_local_bytes, out_max_blocks_per_sm, out_block_threads);
+            case kVariantDyT:
+                return query_one_kernel(helion_f1_persistent_kernel<32, 64, 8, false, 32768, kVariantDyT, 4>, 128, 32768, out_regs, out_static_smem, out_local_bytes, out_max_blocks_per_sm, out_block_threads);
             default:
                 return -1;
         }
@@ -868,6 +911,8 @@ extern "C" int helion_query_kernel_attrs(
                 return query_one_kernel(helion_f1_persistent_kernel<48, 64, 16, true, 65536, kVariantH3, 8>, 256, 65536, out_regs, out_static_smem, out_local_bytes, out_max_blocks_per_sm, out_block_threads);
             case kVariantReal:
                 return query_one_kernel(helion_f1_persistent_kernel<48, 64, 16, true, 65536, kVariantReal, 8>, 256, 65536, out_regs, out_static_smem, out_local_bytes, out_max_blocks_per_sm, out_block_threads);
+            case kVariantDyT:
+                return query_one_kernel(helion_f1_persistent_kernel<48, 64, 16, true, 65536, kVariantDyT, 8>, 256, 65536, out_regs, out_static_smem, out_local_bytes, out_max_blocks_per_sm, out_block_threads);
             default:
                 return -2;
         }

@@ -7,7 +7,7 @@ from typing import Literal
 
 import torch
 
-Variant = Literal["s2", "h3", "real"]
+Variant = Literal["s2", "h3", "real", "dyt"]
 Tier = Literal["32k", "64k"]
 
 
