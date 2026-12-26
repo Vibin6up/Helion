@@ -18,6 +18,7 @@ import fcntl
 import math
 import os
 import re
+import threading
 import time
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
@@ -59,16 +60,28 @@ def load_practice_log(path: str | Path) -> list[dict[str, Any]]:
     return _read_jsonl(Path(path))
 
 
+_LOCK_TLS = threading.local()
+
+
 @contextmanager
 def evolution_file_lock(lock_path: str | Path) -> Iterator[None]:
-    """Process-level advisory flock (0o600) so concurrent !practice / !sleep / !evolve never race."""
-    lp = Path(lock_path)
+    """Process-level advisory flock (0o600), re-entrant within the same thread."""
+    lp = Path(lock_path).resolve()
     lp.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(str(lp), os.O_CREAT | os.O_RDWR, 0o600)
+    held: set[str] = getattr(_LOCK_TLS, "held", set())
+    if not hasattr(_LOCK_TLS, "held"):
+        _LOCK_TLS.held = held
+    key = str(lp)
+    if key in held:
+        yield
+        return
+    fd = os.open(key, os.O_CREAT | os.O_RDWR, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
+        held.add(key)
         yield
     finally:
+        held.discard(key)
         try:
             fcntl.flock(fd, fcntl.LOCK_UN)
         finally:
@@ -607,7 +620,34 @@ def _evaluate_verifiable_e2e(
     passed = 0
     comp_passed = 0
     comp_total = 0
+    mh_reasoner = None
+    if any(p.domain == "multihop_fact_skill" for p in problems):
+        from helion.novus_multihop import MultiHopReasoner
+
+        mh_reasoner = MultiHopReasoner(max_hops=3)
+
     for prob in problems:
+        if prob.domain == "multihop_fact_skill" and mh_reasoner is not None and skill_registry is not None:
+            mh_res = mh_reasoner.reason_with_projector(
+                bot,
+                projector,
+                mem_base,
+                prob.question,
+                sim_threshold=sim_threshold,
+                skill_registry=skill_registry,
+            )
+            if mh_res is not None:
+                used_compiled = True
+                reply = str(mh_res.get("reply", ""))
+            else:
+                used_compiled = False
+                reply = "I don't know yet."
+            ok, _ = domain.verify(prob, reply)
+            passed += int(ok)
+            if used_compiled:
+                comp_total += 1
+                comp_passed += int(ok)
+            continue
         q_base = bot._encode_base_key_tensor(prob.question).to(device=dev, dtype=torch.float32)
         q_proj = projector(q_base.unsqueeze(0))[0]
         sims = m_proj @ q_proj
@@ -737,6 +777,16 @@ def run_autonomous_evolution(
 
     with evolution_file_lock(lock_path):
         ensure_skill_cards(bot, dom)
+        mh_domains: list[Any] = []
+        from helion.novus_multihop import MultiHopVerifiableDomain, ensure_multihop_facts
+
+        if isinstance(dom, MultiHopVerifiableDomain):
+            mh_domains.append(dom)
+        elif isinstance(dom, CompositeVerifiableDomain):
+            mh_domains.extend(d for d in dom.domains if isinstance(d, MultiHopVerifiableDomain))
+        for mhd in mh_domains:
+            ensure_multihop_facts(bot, mhd)
+
         if train_override_pairs is None:
             existing_rows = [r for r in load_practice_log(buf_path) if r.get("split") == "train"]
             if len(existing_rows) < int(n_practice):
@@ -773,9 +823,39 @@ def run_autonomous_evolution(
                 bot._base_keys[fid] = bot._encode_base_key_tensor(rec.text).detach().clone()
             mem_base[fid] = bot._base_keys[fid]
 
+        sub_domains = dom.domains if isinstance(dom, CompositeVerifiableDomain) else [dom]
+        has_phase5_dom = bool(mh_domains) or any(d.name == "synthesized_skills" for d in sub_domains)
+
         # Build autonomous verifiable train pairs (misses prioritized + passes for 5-family balance)
         if train_override_pairs is not None:
             ver_train_pairs = list(train_override_pairs)
+        elif has_phase5_dom:
+            ver_train_pairs = []
+            seen_tr_q: set[str] = set()
+            fam_counts: dict[str, int] = {}
+            for d_sub in sub_domains:
+                if d_sub.name == "synthesized_skills":
+                    n_syn = 4 * len(getattr(d_sub, "specs", d_sub.rule_cards()))
+                    for p_s in d_sub.sample_problems("train", n=max(4, n_syn), seed=seed):
+                        if p_s.target_fact_id in mem_base:
+                            nq = _norm_q(p_s.question)
+                            if nq not in seen_tr_q:
+                                seen_tr_q.add(nq)
+                                ver_train_pairs.append((p_s.question, bot._encode_base_key_tensor(p_s.question), p_s.target_fact_id))
+                                fam_counts[p_s.target_fact_id] = fam_counts.get(p_s.target_fact_id, 0) + 1
+            for p_bal in dom.sample_problems(split="train", n=max(24, int(n_practice)), seed=seed):
+                if p_bal.domain in ("multihop_fact_skill", "synthesized_skills"):
+                    continue
+                if p_bal.target_fact_id in mem_base and fam_counts.get(p_bal.target_fact_id, 0) < 2:
+                    nq = _norm_q(p_bal.question)
+                    if nq not in seen_tr_q:
+                        seen_tr_q.add(nq)
+                        ver_train_pairs.append((p_bal.question, bot._encode_base_key_tensor(p_bal.question), p_bal.target_fact_id))
+                        fam_counts[p_bal.target_fact_id] = fam_counts.get(p_bal.target_fact_id, 0) + 1
+            for mhd in mh_domains:
+                for q_mh, fid_mh in mhd.sample_routing_pairs("train", n=12, seed=seed):
+                    if fid_mh in mem_base:
+                        ver_train_pairs.append((q_mh, bot._encode_base_key_tensor(q_mh), fid_mh))
         else:
             buf_rows = [
                 r for r in load_practice_log(buf_path)
@@ -820,7 +900,12 @@ def run_autonomous_evolution(
         ver_eval_pairs = [
             (p.question, bot._encode_base_key_tensor(p.question), p.target_fact_id)
             for p in eval_probs
+            if p.domain != "multihop_fact_skill"
         ]
+        for mhd in mh_domains:
+            for q_mh, fid_mh in mhd.sample_routing_pairs("eval", n=12, seed=eval_seed):
+                if fid_mh in mem_base:
+                    ver_eval_pairs.append((q_mh, bot._encode_base_key_tensor(q_mh), fid_mh))
 
         tr_norm = {_norm_q(q) for q, _, _ in combined_train}
         ev_norm = {_norm_q(q) for q, _, _ in ver_eval_pairs + human_eval}
@@ -863,18 +948,41 @@ def run_autonomous_evolution(
             else None
         )
 
-        cand, best_step = train_projector_candidate(
-            active_projector=active_proj,
-            mem_base_vecs=mem_base,
-            train_pairs=combined_train,
-            train_distractors=tr_dist,
-            sim_threshold=eff_thr,
-            poison_block_rate=p_rate,
-            base_nll_drift=0.0,
-            steps=steps,
-            lr=lr,
-            seed=(42 if seed is None else int(seed)),
-        )
+        if has_phase5_dom:
+            cand, best_step = train_projector_candidate(
+                active_projector=active_proj,
+                mem_base_vecs=mem_base,
+                train_pairs=combined_train,
+                train_distractors=tr_dist,
+                sim_threshold=eff_thr,
+                poison_block_rate=p_rate,
+                base_nll_drift=0.0,
+                steps=(90 if steps is None else steps),
+                lr=5e-3,
+                eval_steps=(90,),
+                distractor_anchor_weight=0.0,
+                distractor_repel_weight=4.5,
+                repel_margin_override=0.15,
+                cone_noise_std=0.25,
+                cone_noise_weight=3.5,
+                bg_weight=0.0,
+                use_raw_cone_mean=True,
+                use_cosine_lr=False,
+                seed=(42 if seed is None else int(seed)),
+            )
+        else:
+            cand, best_step = train_projector_candidate(
+                active_projector=active_proj,
+                mem_base_vecs=mem_base,
+                train_pairs=combined_train,
+                train_distractors=tr_dist,
+                sim_threshold=eff_thr,
+                poison_block_rate=p_rate,
+                base_nll_drift=0.0,
+                steps=steps,
+                lr=lr,
+                seed=(42 if seed is None else int(seed)),
+            )
         cand_sha = cand.state_sha256()
         cand_ver = evaluate_shadow_gate(
             cand, mem_base, ver_eval_pairs, ev_dist,

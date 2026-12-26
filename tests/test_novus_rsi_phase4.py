@@ -179,7 +179,6 @@ class TestNovusRSIPhase4(unittest.TestCase):
                 "helion_lab_corrections.jsonl",
                 "novus_evolution.jsonl",
                 "novus_gen_3.pt",
-                "novus_practice_buffer.jsonl",
             ):
                 src = Path("logs") / name
                 if src.exists():

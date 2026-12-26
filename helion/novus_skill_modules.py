@@ -34,6 +34,10 @@ HANOI_RULE_CARD: str = (
 
 _NUM_RE = re.compile(r"[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")
 _CLOCK_HM_RE = re.compile(r"\b(\d{1,2}):00\b")
+_HYPHEN_ID_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9]*-\d+\b")
+_INCOMPAT_POWER_RE = re.compile(r"\b(?:gib|gibibytes?|mib|ms|milliseconds?|mhz|volts?|ohms?|mbps|gb)\b", re.I)
+_INCOMPAT_STORAGE_RE = re.compile(r"\b(?:watts?|kwh|hours?|hrs?|ms|milliseconds?|mhz|volts?|ohms?|mbps)\b", re.I)
+_INCOMPAT_LATENCY_RE = re.compile(r"\b(?:watts?|kwh|hours?|hrs?|gib|gibibytes?|mib|mhz|volts?|ohms?)\b", re.I)
 
 
 def _fmt_num(val: float) -> str:
@@ -67,6 +71,7 @@ class CompiledSkillModule(ABC):
     weight_count: int
     dtype: str
     max_loops: int
+    origin: str = "builtin"
 
     @abstractmethod
     def extract_operands(self, question: str) -> dict[str, Any] | None:
@@ -124,13 +129,16 @@ class PowerEnergyModule(CompiledSkillModule):
     max_loops = 1
 
     def extract_operands(self, question: str) -> dict[str, Any] | None:
-        nums = [_parse_float(x) for x in _NUM_RE.findall(question)]
-        if len(nums) < 2:
-            return None
-        w_m = re.search(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:w|watts?)\b", question, re.I)
-        h_m = re.search(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:h|hr|hrs|hours?)\b", question, re.I)
+        cleaned = _HYPHEN_ID_RE.sub(" ", question)
+        w_m = re.search(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:w|watts?)\b", cleaned, re.I)
+        h_m = re.search(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:h|hr|hrs|hours?)\b", cleaned, re.I)
         if w_m and h_m:
             return {"w": _parse_float(w_m.group(1)), "h": _parse_float(h_m.group(1))}
+        if _INCOMPAT_POWER_RE.search(cleaned):
+            return None
+        nums = [_parse_float(x) for x in _NUM_RE.findall(cleaned)]
+        if len(nums) < 2:
+            return None
         return {"w": nums[0], "h": nums[1]}
 
     def step(
@@ -204,10 +212,13 @@ class BinaryStorageModule(CompiledSkillModule):
     max_loops = 1
 
     def extract_operands(self, question: str) -> dict[str, Any] | None:
-        g_m = re.search(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:gib|gibibytes?)\b", question, re.I)
+        cleaned = _HYPHEN_ID_RE.sub(" ", question)
+        g_m = re.search(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:gib|gibibytes?)\b", cleaned, re.I)
         if g_m:
             return {"g": _parse_float(g_m.group(1))}
-        nums = [_parse_float(x) for x in _NUM_RE.findall(question)]
+        if _INCOMPAT_STORAGE_RE.search(cleaned):
+            return None
+        nums = [_parse_float(x) for x in _NUM_RE.findall(cleaned)]
         if not nums:
             return None
         return {"g": nums[0]}
@@ -281,11 +292,14 @@ class LatencyThroughputModule(CompiledSkillModule):
     max_loops = 1
 
     def extract_operands(self, question: str) -> dict[str, Any] | None:
-        m_ms = re.search(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:ms|milliseconds?)\b", question, re.I)
+        cleaned = _HYPHEN_ID_RE.sub(" ", question)
+        m_ms = re.search(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:ms|milliseconds?)\b", cleaned, re.I)
         if m_ms:
             ms = _parse_float(m_ms.group(1))
             return {"ms": ms} if ms > 0.0 else None
-        nums = [_parse_float(x) for x in _NUM_RE.findall(question)]
+        if _INCOMPAT_LATENCY_RE.search(cleaned):
+            return None
+        nums = [_parse_float(x) for x in _NUM_RE.findall(cleaned)]
         if not nums or nums[0] <= 0.0:
             return None
         return {"ms": nums[0]}
@@ -814,6 +828,34 @@ class CompiledSkillRegistry:
     def lookup(self, fact_id: str) -> CompiledSkillModule | None:
         return self._modules.get(fact_id)
 
+    def clone(self) -> CompiledSkillRegistry:
+        """Return a shallow isolated copy of the registry for Shadow Gate trials."""
+        dup = CompiledSkillRegistry()
+        dup._modules = dict(self._modules)
+        dup._ood_cache = {k: dict(v) for k, v in self._ood_cache.items()}
+        return dup
+
+    def iter_synthesized(self) -> list[Any]:
+        """Return all registered modules with origin == 'synthesized'."""
+        return [
+            self._modules[fid]
+            for fid in sorted(self._modules.keys())
+            if getattr(self._modules[fid], "origin", "builtin") == "synthesized"
+        ]
+
+    def load_synthesized(self, path: str | Path, *, require_ood_pass: bool = True) -> list[str]:
+        """Load verified synthesized skills from JSON store, enforcing AST + OOD gates on reload."""
+        p = Path(path)
+        if not p.exists():
+            return []
+        from helion.novus_skill_synth import load_synthesized_skills
+
+        loaded: list[str] = []
+        for mod in load_synthesized_skills(p):
+            self.register(mod, require_ood_pass=require_ood_pass)
+            loaded.append(mod.fact_id)
+        return loaded
+
     def list_modules(self) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         for fid in sorted(self._modules.keys()):
@@ -823,6 +865,7 @@ class CompiledSkillRegistry:
                 {
                     "module_id": mod.module_id,
                     "fact_id": fid,
+                    "origin": str(getattr(mod, "origin", "builtin")),
                     "weight_count": int(mod.weight_count),
                     "dtype": mod.dtype,
                     "ood_dtype": str(ood.get("dtype", mod.dtype)),
@@ -869,8 +912,9 @@ class CompiledSkillRegistry:
         lines = [f"Compiled skills (`{len(items)}` registered, pure neural routing -> exact execution):"]
         for it in items:
             status = "PASS" if it["ood_pass_rate"] >= 1.0 - 1e-6 else f"FAIL({it['ood_pass_rate']:.2f})"
+            tag = "[SYNTH]" if it.get("origin") == "synthesized" else "[BUILTIN]"
             lines.append(
-                f"- `{it['fact_id']}` -> `{it['module_id']}` | w={it['weight_count']} | "
+                f"- {tag} `{it['fact_id']}` -> `{it['module_id']}` | w={it['weight_count']} | "
                 f"dtype={it['ood_dtype']} | max_loops={it['max_loops']} | OOD={status}"
             )
         return "\n".join(lines)

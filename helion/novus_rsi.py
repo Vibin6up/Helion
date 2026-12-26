@@ -458,6 +458,12 @@ def train_projector_candidate(
     memory_stability_weight: float = 1.0,
     distractor_anchor_weight: float = 0.25,
     distractor_repel_weight: float = 2.5,
+    cone_noise_std: float = 0.0,
+    cone_noise_weight: float = 3.5,
+    repel_margin_override: float | None = None,
+    bg_weight: float = 0.5,
+    use_raw_cone_mean: bool = False,
+    use_cosine_lr: bool = True,
 ) -> tuple[TrainableNeuralKeyProjector, int]:
     """Clone active_projector and run bounded cone-aware trust-region training.
 
@@ -490,15 +496,22 @@ def train_projector_candidate(
         )
         with torch.no_grad():
             d_base = active_projector(d_raw).detach() if d_raw is not None else None
-        cone_mean = F.normalize(d_base.mean(dim=0, keepdim=True), dim=-1) if d_base is not None else None
+        if use_raw_cone_mean and d_raw is not None:
+            cone_mean = F.normalize(d_raw.mean(dim=0, keepdim=True), dim=-1)
+        else:
+            cone_mean = F.normalize(d_base.mean(dim=0, keepdim=True), dim=-1) if d_base is not None else None
         opt = torch.optim.AdamW(
             [
                 {"params": [cand.fc1.weight, cand.fc2.weight], "lr": lr, "weight_decay": 5e-2},
                 {"params": [cand.gate], "lr": lr * 4.0, "weight_decay": 0.0},
             ]
         )
-        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(eff_steps, 1), eta_min=lr * 0.1)
-        repel_margin = max(0.10, sim_threshold - 0.15)
+        sched = (
+            torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(eff_steps, 1), eta_min=lr * 0.1)
+            if use_cosine_lr
+            else None
+        )
+        repel_margin = float(repel_margin_override) if repel_margin_override is not None else max(0.10, sim_threshold - 0.15)
         pos_target = min(0.85, sim_threshold + 0.25)
         neg_margin = max(0.15, sim_threshold - 0.15)
         ckpt_steps = sorted({s for s in eval_steps if 1 <= s <= eff_steps} | {eff_steps})
@@ -520,11 +533,12 @@ def train_projector_candidate(
             # Strong memory-key stability: P_cand(m_j) ≈ P_base(m_j)
             loss = loss + memory_stability_weight * F.mse_loss(m_proj, m_base)
             # Light isotropic background stabilizer
-            bg_dir = torch.randn((16, cand.d_key), device=dev, dtype=torch.float32)
-            bg_u = F.normalize(bg_dir, dim=-1)
-            bg_proj = cand(bg_u)
-            loss = loss + 0.5 * F.mse_loss(bg_proj, bg_u)
-            loss = loss + 0.5 * F.relu((bg_proj @ m_proj.T).max(dim=-1).values - repel_margin).mean()
+            if bg_weight > 0.0:
+                bg_dir = torch.randn((16, cand.d_key), device=dev, dtype=torch.float32)
+                bg_u = F.normalize(bg_dir, dim=-1)
+                bg_proj = cand(bg_u)
+                loss = loss + bg_weight * F.mse_loss(bg_proj, bg_u)
+                loss = loss + bg_weight * F.relu((bg_proj @ m_proj.T).max(dim=-1).values - repel_margin).mean()
             # Cone-aware real-English distractor anchoring + repulsion inside Qwen's L14 cone
             if d_raw is not None and d_base is not None:
                 d_proj = cand(d_raw)
@@ -535,10 +549,16 @@ def train_projector_candidate(
                 if cone_mean is not None:
                     c_proj = cand(cone_mean)
                     loss = loss + 0.48 * distractor_repel_weight * F.relu((c_proj @ m_proj.T).max(dim=-1).values - repel_margin).mean()
+                # Pure cone-neighborhood tangent augmentation around TRAIN_CONE_ANCHORS (zero eval leakage)
+                if cone_noise_std > 0.0:
+                    dn = F.normalize(d_raw + cone_noise_std * torch.randn_like(d_raw), dim=-1)
+                    dn_sims = cand(dn) @ m_proj.T
+                    loss = loss + cone_noise_weight * F.relu(dn_sims.max(dim=-1).values - (repel_margin + 0.07)).mean()
             loss.backward()
             torch.nn.utils.clip_grad_norm_(cand.parameters(), 1.0)
             opt.step()
-            sched.step()
+            if sched is not None:
+                sched.step()
             if step in ckpt_steps:
                 cand.eval()
                 with torch.no_grad():

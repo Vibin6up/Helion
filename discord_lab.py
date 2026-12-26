@@ -63,6 +63,7 @@ from helion.novus_rsi import (
     split_disjoint_pairs,
 )
 from helion.novus_gmn_domain import DynamicalManifoldDomain
+from helion.novus_multihop import MultiHopReasoner, MultiHopVerifiableDomain
 from helion.novus_rsi_phase2 import (
     DEFAULT_PRACTICE_BUFFER,
     CompositeVerifiableDomain,
@@ -73,6 +74,11 @@ from helion.novus_rsi_phase2 import (
 )
 from helion.novus_salience import DEFAULT_SALIENCE_PATH, SalienceLedger
 from helion.novus_skill_modules import CompiledSkillRegistry, build_default_skill_registry
+from helion.novus_skill_synth import (
+    DEFAULT_SYNTH_SKILLS_PATH,
+    SYNTHESIS_SPECS,
+    run_skill_synthesis_cycle,
+)
 from helion.qwen_sidecar import LatentHippocampusAdapter, load_cached_qwen, make_jl_proj
 from helion.solis_bank import SolisAutoMitosisBank
 
@@ -295,6 +301,7 @@ class DualBackendLabBot:
         evolution_log_path: str | Path = DEFAULT_EVOLUTION_LOG,
         practice_buffer_path: str | Path = DEFAULT_PRACTICE_BUFFER,
         salience_path: str | Path | None = None,
+        synthesized_skills_path: str | Path | None = None,
         enable_compiled_skills: bool = True,
     ) -> None:
         if backend not in ("path_a", "path_b"):
@@ -327,10 +334,27 @@ class DualBackendLabBot:
         self._sim_threshold_override: float | None = float(sim_threshold) if sim_threshold is not None else None
         self._train_cone_anchor_vecs: list[torch.Tensor] = []
         self._compiled_skills_promoted: bool = False
+        self.synthesized_skills_path = (
+            Path(synthesized_skills_path)
+            if synthesized_skills_path is not None
+            else (
+                self.gen_dir / "novus_synthesized_skills.json"
+                if self.gen_dir != DEFAULT_GENERATIONS_DIR
+                else DEFAULT_SYNTH_SKILLS_PATH
+            )
+        )
         self.skill_registry: CompiledSkillRegistry | None = (
             build_default_skill_registry()
             if (backend == "path_b" and key_encoder == "neural_rsi" and enable_compiled_skills)
             else None
+        )
+        if self.skill_registry is not None and self.synthesized_skills_path.exists():
+            try:
+                self.skill_registry.load_synthesized(self.synthesized_skills_path, require_ood_pass=True)
+            except Exception as exc:
+                print(f"[warn] failed to load synthesized skills from {self.synthesized_skills_path}: {exc}")
+        self.multihop_reasoner: MultiHopReasoner | None = (
+            MultiHopReasoner(max_hops=3) if self.skill_registry is not None else None
         )
         self.sim_threshold = (
             float(sim_threshold)
@@ -953,6 +977,37 @@ class DualBackendLabBot:
         # so legitimate hyphenated/novel-entity queries (e.g. Zephyr-9, Kestrel-4) aren't blocked.
         q_np = self.encode_key(text)
         top_hits = [(r, sc) for r, sc in self._retrieve_top_records(q_np, query_text=text, top_k=3) if sc >= self.sim_threshold]
+
+        # Phase 3 Track A (1-hop compiled skill preservation): direct execution if top-1 is a skill with all operands
+        if top_hits and self.skill_registry is not None:
+            r0, s0 = top_hits[0]
+            mod0 = self.skill_registry.lookup(r0.fact_id)
+            if mod0 is not None:
+                sres0 = mod0.run(text)
+                if sres0 is not None:
+                    self.salience_ledger.record_wake_hit(r0.fact_id)
+                    return {
+                        "action": "answered",
+                        "hops": 1,
+                        "fact_id": r0.fact_id,
+                        "fact_ids": [r.fact_id for r, _ in top_hits],
+                        "channel_id": r0.channel_id,
+                        "route_score": round(float(s0), 4),
+                        "pred_label": r0.label,
+                        "module_id": sres0.module_id,
+                        "loops": sres0.loops,
+                        "dtype": sres0.dtype,
+                        "reply": sres0.answer,
+                        "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                    }
+
+        # Phase 5 Track 5A: bounded K<=3 multi-hop Fact->Skill chaining (pure neural_rsi at every hop)
+        if self.multihop_reasoner is not None:
+            mh_res = self.multihop_reasoner.reason(self, text, top_hits=top_hits)
+            if mh_res is not None:
+                mh_res["latency_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
+                return mh_res
+
         if not top_hits:
             best_rec, best_sim, best_ch = self._retrieve_best_record(q_np, query_text=text)
             feat, ent = self._embed_hidden_jl(text)
@@ -972,26 +1027,22 @@ class DualBackendLabBot:
 
         rec, sim = top_hits[0]
         ch = rec.channel_id
+        # Fail-closed guard: if top-1 is a skill card whose operands were incomplete and multi-hop found no fact, abstain
+        if (
+            self.skill_registry is not None
+            and rec.fact_id.startswith("skill_")
+            and self.skill_registry.lookup(rec.fact_id) is not None
+            and re.search(r"\d", text)
+        ):
+            return {
+                "action": "abstain_ood",
+                "reason": "multihop_missing_fact",
+                "reply": "I don't know yet.",
+                "route_score": round(float(sim), 4),
+                "channel_id": ch,
+                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
         self.salience_ledger.record_wake_hit(rec.fact_id)
-        # Phase 3 Track A: dispatch compiled skill module ONLY after pure neural routing selects fact_id >= thr
-        if self.skill_registry is not None:
-            mod = self.skill_registry.lookup(rec.fact_id)
-            if mod is not None:
-                sres = mod.run(text)
-                if sres is not None:
-                    return {
-                        "action": "answered",
-                        "fact_id": rec.fact_id,
-                        "fact_ids": [r.fact_id for r, _ in top_hits],
-                        "channel_id": ch,
-                        "route_score": round(float(sim), 4),
-                        "pred_label": rec.label,
-                        "module_id": sres.module_id,
-                        "loops": sres.loops,
-                        "dtype": sres.dtype,
-                        "reply": sres.answer,
-                        "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
-                    }
         if len(top_hits) == 1:
             ctx_txt = f"[taught_by={rec.taught_by}] {rec.text}" if rec.taught_by else rec.text
         else:
@@ -1294,6 +1345,25 @@ class DualBackendLabBot:
         sha = self.neural_projector.state_sha256() if self.neural_projector is not None else ""
         return format_generation_lineage(self.evolution_log_path, self.current_gen, sha)
 
+    def synthesize_skill(
+        self,
+        spec_id: str,
+        *,
+        backend: Any | None = None,
+        run_shadow_gate: bool = True,
+        seed: int = 42,
+    ) -> dict[str, Any]:
+        """Run Phase 5 Track 5B sandboxed autonomous skill synthesis under evolution_file_lock."""
+        with evolution_file_lock(self.gen_dir / ".novus_evolve.lock"):
+            return run_skill_synthesis_cycle(
+                self,
+                spec_id,
+                backend=backend,
+                synth_store_path=self.synthesized_skills_path,
+                seed=seed,
+                run_shadow_gate=run_shadow_gate,
+            )
+
     def skills_summary(self) -> str:
         """Format registered Phase 3 compiled skill modules and OOD gate status."""
         if self.skill_registry is None:
@@ -1491,7 +1561,15 @@ class CommandHandler:
                 return "Usage: `!ask <question>`"
             res = self.bot.query(arg)
             self._log(cmd, tier, author_id, res)
-            if res.get("action") == "answered" and res.get("module_id"):
+            if res.get("action") == "answered" and int(res.get("hops", 1)) >= 2 and res.get("chain"):
+                chain_str = "->".join(str(x) for x in res["chain"])
+                footer = (
+                    f"`[{self.bot.backend} | {self.bot.key_encoder_name} | "
+                    f"hops={res['hops']} | chain={chain_str} | mod={res.get('module_id', 'n/a')} | "
+                    f"loops={res.get('loops', 1)} | route={res.get('route_score', 0.0):.3f} | "
+                    f"{res.get('latency_ms', 0.0):.1f} ms]`"
+                )
+            elif res.get("action") == "answered" and res.get("module_id"):
                 footer = (
                     f"`[{self.bot.backend} | {self.bot.key_encoder_name} | "
                     f"hit={res['fact_id']} | mod={res['module_id']} | loops={res.get('loops', 1)} | "
@@ -1596,6 +1674,37 @@ class CommandHandler:
                 return "Denied: `!skills` is restricted to OWNER and TRUSTED_TEACHER."
             self._log(cmd, tier, author_id, {"action": "skills", "latency_ms": 0.0})
             return self.bot.skills_summary()
+
+        if cmd == "!synthesize":
+            if tier < TrustTier.TRUSTED_TEACHER:
+                self._log(cmd, tier, author_id, {"action": "teacher_only", "latency_ms": 0.0})
+                return "Denied: `!synthesize` is restricted to OWNER and TRUSTED_TEACHER."
+            spec_id = arg.strip()
+            if not spec_id:
+                return "Usage: `!synthesize <spec_id>` (available: " + ", ".join(sorted(SYNTHESIS_SPECS)) + ")"
+            if spec_id not in SYNTHESIS_SPECS:
+                return f"Unknown spec `{spec_id}`. Available: " + ", ".join(sorted(SYNTHESIS_SPECS))
+            rep = self.bot.synthesize_skill(spec_id)
+            self._log(cmd, tier, author_id, {"action": rep.get("decision", "synthesize"), "latency_ms": 0.0})
+            dec = rep.get("decision", "ROLLED_BACK")
+            if dec == "PROMOTED":
+                if hasattr(self.bot, "snapshot"):
+                    self.bot.snapshot(self.snapshot_path)
+                cm = rep.get("candidate_metrics", {})
+                return (
+                    f"PROMOTED `{spec_id}` (`gen_{rep['from_gen']} -> gen_{rep['to_gen']}`) | "
+                    f"mod=`{rep.get('module_id')}` | ood=`{float(rep.get('ood_scale_pass_rate', 0.0)):.2f}` | "
+                    f"abs=`{float(cm.get('distractor_abstain_rate', 0.0)):.2f}` | "
+                    f"drift=`{float(cm.get('base_nll_drift', 0.0)):.2e}`"
+                )
+            if dec == "SYNTHESIZED":
+                return (
+                    f"SYNTHESIZED `{spec_id}` | mod=`{rep.get('module_id')}` | "
+                    f"ood=`{float(rep.get('ood_scale_pass_rate', 0.0)):.2f}` | "
+                    f"mode=`{rep.get('saved_mode', '0o600')}`"
+                )
+            reasons = "; ".join(rep.get("fail_reasons", []))
+            return f"ROLLED BACK `{spec_id}` (kept `gen_{rep.get('from_gen', 0)}`): {reasons}"
 
         if cmd == "!sleep":
             if tier != TrustTier.OWNER:
@@ -1915,7 +2024,7 @@ def run_live_bot(
         raw_content = getattr(message, "clean_content", None) or message.content
         author_name = getattr(message.author, "display_name", None) or getattr(message.author, "name", None)
         head = raw_content.strip().split(maxsplit=1)[0].lower() if raw_content.strip() else ""
-        if head in ("!sleep", "!practice", "!evolve"):
+        if head in ("!sleep", "!practice", "!evolve", "!synthesize"):
             async with rsi_lock:
                 reply = await asyncio.to_thread(
                     handler.handle_message,
