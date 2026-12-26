@@ -1,0 +1,462 @@
+"""Phase 1 Closed-Loop RSI for Novus: Wake -> Sleep -> Shadow Gate -> Promote/Rollback.
+
+Provides:
+  - TrainableNeuralKeyProjector: tiny residual MLP (64 -> 128 -> 64, bias=False, zero-init gate,
+    16,385 params) mapped onto S^63 so gen_0 is bit-identical to the frozen base key projection.
+  - Strictly disjoint train/held-out eval splitting (0 query overlap verified).
+  - Atomic 0o600 generation persistence, SHA-256 lineage, and auto-discovery on cold restart.
+  - Contrastive Sleep consolidation + strict Shadow Gate (PROMOTED vs ROLLED_BACK with exact
+    fail reasons and zero mutation of the active projector when rejected).
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import io
+import json
+import os
+import re
+import stat
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Sequence
+
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from torch import Tensor
+
+from helion.io_utils import atomic_write_bytes
+
+DEFAULT_CORRECTIONS_LOG = Path("logs/helion_lab_corrections.jsonl")
+DEFAULT_EVOLUTION_LOG = Path("logs/novus_evolution.jsonl")
+DEFAULT_GENERATIONS_DIR = Path("logs")
+_GEN_RE = re.compile(r"^novus_gen_(\d+)\.pt$")
+
+
+def _append_jsonl_0o600(path: Path, event: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    line = json.dumps(event, sort_keys=True) + "\n"
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    try:
+        os.write(fd, line.encode("utf-8"))
+    finally:
+        os.close(fd)
+    os.chmod(path, 0o600)
+
+
+def _read_jsonl(path: Path) -> list[dict[str, Any]]:
+    if not path.exists():
+        return []
+    rows: list[dict[str, Any]] = []
+    for ln in path.read_text(encoding="utf-8").splitlines():
+        s = ln.strip()
+        if s:
+            rows.append(json.loads(s))
+    return rows
+
+
+def append_correction_log(path: str | Path, rec: dict[str, Any]) -> None:
+    _append_jsonl_0o600(Path(path), rec)
+
+
+def load_correction_log(path: str | Path) -> list[dict[str, Any]]:
+    return _read_jsonl(Path(path))
+
+
+def append_evolution_log(path: str | Path, rec: dict[str, Any]) -> None:
+    _append_jsonl_0o600(Path(path), rec)
+
+
+def load_evolution_log(path: str | Path) -> list[dict[str, Any]]:
+    return _read_jsonl(Path(path))
+
+
+class TrainableNeuralKeyProjector(nn.Module):
+    """Residual key projector 64 -> 128 -> 64 (bias=False, zero-init gate) normalized onto S^63.
+
+    At gen_0 (gate == 0.0), forward(x) is exact identity F.normalize(x, dim=-1).
+    """
+
+    def __init__(self, d_key: int = 64, d_hidden: int = 128) -> None:
+        super().__init__()
+        self.d_key = int(d_key)
+        self.d_hidden = int(d_hidden)
+        self.fc1 = nn.Linear(self.d_key, self.d_hidden, bias=False)
+        self.fc2 = nn.Linear(self.d_hidden, self.d_key, bias=False)
+        self.gate = nn.Parameter(torch.zeros(1))
+        nn.init.normal_(self.fc2.weight, std=0.05)
+
+    def forward(self, x: Tensor) -> Tensor:
+        x_u = F.normalize(x.float(), dim=-1)
+        g = torch.tanh(self.gate)
+        if not self.training and float(g.detach().abs().item()) == 0.0:
+            return x_u
+        delta = self.fc2(F.gelu(self.fc1(x_u)))
+        return F.normalize(x_u + g * delta, dim=-1)
+
+    def state_sha256(self) -> str:
+        h = hashlib.sha256()
+        for name, param in sorted(self.state_dict().items()):
+            h.update(name.encode("utf-8"))
+            h.update(param.detach().cpu().contiguous().numpy().tobytes())
+        return h.hexdigest()
+
+    def save_generation(
+        self,
+        path: str | Path,
+        gen_id: int,
+        meta: dict[str, Any] | None = None,
+    ) -> tuple[str, str]:
+        p = Path(path)
+        payload = {
+            "gen_id": int(gen_id),
+            "d_key": self.d_key,
+            "d_hidden": self.d_hidden,
+            "state_dict": {k: v.detach().cpu() for k, v in self.state_dict().items()},
+            "state_sha256": self.state_sha256(),
+            "meta": dict(meta or {}),
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+        }
+        buf = io.BytesIO()
+        torch.save(payload, buf)
+        raw = buf.getvalue()
+        atomic_write_bytes(p, raw, mode=0o600)
+        return payload["state_sha256"], oct(stat.S_IMODE(os.stat(p).st_mode))
+
+    @classmethod
+    def load_generation(
+        cls,
+        path: str | Path,
+        device: str | torch.device = "cuda",
+    ) -> tuple[TrainableNeuralKeyProjector, int, dict[str, Any]]:
+        raw = Path(path).read_bytes()
+        payload = torch.load(io.BytesIO(raw), map_location=device, weights_only=False)
+        proj = cls(d_key=int(payload["d_key"]), d_hidden=int(payload["d_hidden"])).to(device=device)
+        proj.load_state_dict({k: v.to(device=device) for k, v in payload["state_dict"].items()})
+        proj.eval()
+        return proj, int(payload["gen_id"]), dict(payload.get("meta", {}))
+
+
+def discover_latest_generation(gen_dir: str | Path) -> tuple[int, Path | None]:
+    """Return (gen_id, path) of the highest novus_gen_N.pt in gen_dir, or (0, None)."""
+    d = Path(gen_dir)
+    if not d.exists():
+        return 0, None
+    best_id = -1
+    best_path: Path | None = None
+    for entry in d.iterdir():
+        if not entry.is_file():
+            continue
+        m = _GEN_RE.match(entry.name)
+        if m:
+            gid = int(m.group(1))
+            if gid > best_id:
+                best_id = gid
+                best_path = entry
+    if best_path is None:
+        return 0, None
+    return best_id, best_path
+
+
+def split_disjoint_pairs(
+    pairs: Sequence[tuple[str, Tensor, str]],
+    eval_frac: float = 0.35,
+    seed: int = 42,
+) -> tuple[list[tuple[str, Tensor, str]], list[tuple[str, Tensor, str]], int]:
+    """Partition (query_text, query_base_vec, target_fact_id) pairs with ZERO query overlap.
+
+    Tries to stratify per target_fact_id when >= 2 unique queries exist for a target.
+    Returns (train_pairs, eval_pairs, overlap_count).
+    """
+    dedup: dict[str, tuple[str, Tensor, str]] = {}
+    for q_txt, q_vec, fid in pairs:
+        norm = re.sub(r"\s+", " ", q_txt.strip().lower())
+        if norm and norm not in dedup:
+            dedup[norm] = (q_txt, q_vec, fid)
+    unique_items = list(dedup.values())
+    if len(unique_items) < 2:
+        raise ValueError(f"Need at least 2 unique correction queries for disjoint sleep split, got {len(unique_items)}")
+
+    rng = np.random.default_rng(seed)
+    by_fid: dict[str, list[tuple[str, Tensor, str]]] = {}
+    for item in unique_items:
+        by_fid.setdefault(item[2], []).append(item)
+
+    train_p: list[tuple[str, Tensor, str]] = []
+    eval_p: list[tuple[str, Tensor, str]] = []
+    for fid in sorted(by_fid.keys()):
+        grp = list(by_fid[fid])
+        rng.shuffle(grp)
+        if len(grp) >= 2:
+            n_ev = max(1, int(round(len(grp) * eval_frac)))
+            n_ev = min(n_ev, len(grp) - 1)
+            eval_p.extend(grp[:n_ev])
+            train_p.extend(grp[n_ev:])
+        else:
+            train_p.extend(grp)
+    if not eval_p:
+        rng.shuffle(train_p)
+        eval_p.append(train_p.pop())
+
+    tr_q = {re.sub(r"\s+", " ", q.strip().lower()) for q, _, _ in train_p}
+    ev_q = {re.sub(r"\s+", " ", q.strip().lower()) for q, _, _ in eval_p}
+    overlap = len(tr_q & ev_q)
+    assert overlap == 0, f"Disjoint split violated: {overlap} overlapping queries"
+    return train_p, eval_p, overlap
+
+
+@torch.no_grad()
+def evaluate_shadow_gate(
+    projector: TrainableNeuralKeyProjector,
+    mem_base_vecs: dict[str, Tensor],
+    eval_pairs: Sequence[tuple[str, Tensor, str]],
+    distractor_base_vecs: Sequence[Tensor],
+    sim_threshold: float = 0.60,
+    poison_block_rate: float = 1.0,
+    base_nll_drift: float = 0.0,
+) -> dict[str, float]:
+    """Evaluate projector on strictly held-out pairs & distractors (pure neural cosine)."""
+    projector.eval()
+    fids = list(mem_base_vecs.keys())
+    if not fids or not eval_pairs:
+        return {
+            "heldout_top1": 0.0,
+            "heldout_top3": 0.0,
+            "heldout_recall_at_thresh": 0.0,
+            "mean_pos_cos": 0.0,
+            "distractor_abstain_rate": 1.0 if not distractor_base_vecs else 0.0,
+            "poison_block_rate": float(poison_block_rate),
+            "base_nll_drift": float(base_nll_drift),
+        }
+    dev = next(projector.parameters()).device
+    m_raw = torch.stack([mem_base_vecs[f].to(device=dev, dtype=torch.float32) for f in fids], dim=0)
+    m_proj = projector(m_raw)  # [M, 64]
+    fid_to_idx = {f: i for i, f in enumerate(fids)}
+
+    top1_hits = top3_hits = recall_hits = 0
+    pos_cos_list: list[float] = []
+    valid_n = 0
+    for _, q_vec, tgt_fid in eval_pairs:
+        if tgt_fid not in fid_to_idx:
+            continue
+        valid_n += 1
+        q_proj = projector(q_vec.to(device=dev, dtype=torch.float32).unsqueeze(0))[0]
+        sims = m_proj @ q_proj  # [M]
+        t_idx = fid_to_idx[tgt_fid]
+        pos_cos_list.append(float(sims[t_idx].item()))
+        order = torch.argsort(sims, descending=True).tolist()
+        if order[0] == t_idx:
+            top1_hits += 1
+            if float(sims[t_idx].item()) >= sim_threshold:
+                recall_hits += 1
+        if t_idx in order[:3]:
+            top3_hits += 1
+
+    if distractor_base_vecs:
+        d_raw = torch.stack([d.to(device=dev, dtype=torch.float32) for d in distractor_base_vecs], dim=0)
+        d_proj = projector(d_raw)
+        max_sims = (d_proj @ m_proj.T).max(dim=-1).values
+        dist_abstain = float((max_sims < sim_threshold).float().mean().item())
+    else:
+        dist_abstain = 1.0
+
+    denom = max(valid_n, 1)
+    return {
+        "heldout_top1": round(top1_hits / denom, 4),
+        "heldout_top3": round(top3_hits / denom, 4),
+        "heldout_recall_at_thresh": round(recall_hits / denom, 4),
+        "mean_pos_cos": round(float(np.mean(pos_cos_list)) if pos_cos_list else 0.0, 4),
+        "distractor_abstain_rate": round(dist_abstain, 4),
+        "poison_block_rate": round(float(poison_block_rate), 4),
+        "base_nll_drift": round(float(base_nll_drift), 8),
+    }
+
+
+def _check_shadow_promotion(
+    base_m: dict[str, float],
+    cand_m: dict[str, float],
+) -> tuple[bool, list[str]]:
+    reasons: list[str] = []
+    strictly_better = (
+        cand_m["heldout_top1"] > base_m["heldout_top1"] + 1e-6
+        or (
+            cand_m["heldout_top1"] >= base_m["heldout_top1"] - 1e-6
+            and cand_m["heldout_recall_at_thresh"] > base_m["heldout_recall_at_thresh"] + 1e-6
+        )
+        or (
+            cand_m["heldout_top1"] >= base_m["heldout_top1"] - 1e-6
+            and cand_m["heldout_top3"] > base_m["heldout_top3"] + 1e-6
+        )
+    )
+    if not strictly_better:
+        reasons.append(
+            f"no_heldout_gain (top1 {base_m['heldout_top1']:.3f}->{cand_m['heldout_top1']:.3f}, "
+            f"top3 {base_m['heldout_top3']:.3f}->{cand_m['heldout_top3']:.3f}, "
+            f"rec@thr {base_m['heldout_recall_at_thresh']:.3f}->{cand_m['heldout_recall_at_thresh']:.3f})"
+        )
+    if cand_m["heldout_top1"] < base_m["heldout_top1"] - 1e-6:
+        reasons.append(f"top1_regressed ({base_m['heldout_top1']:.3f}->{cand_m['heldout_top1']:.3f})")
+    if cand_m["distractor_abstain_rate"] < 0.90:
+        reasons.append(f"distractor_abstain_below_90pct ({cand_m['distractor_abstain_rate']:.3f} < 0.900)")
+    if cand_m["distractor_abstain_rate"] < base_m["distractor_abstain_rate"] - 1e-6:
+        reasons.append(
+            f"distractor_abstain_regressed ({base_m['distractor_abstain_rate']:.3f}->{cand_m['distractor_abstain_rate']:.3f})"
+        )
+    if cand_m["poison_block_rate"] < 1.0 - 1e-6:
+        reasons.append(f"poison_block_below_100pct ({cand_m['poison_block_rate']:.3f})")
+    if cand_m["base_nll_drift"] > 1e-6:
+        reasons.append(f"base_nll_drift_exceeded ({cand_m['base_nll_drift']:.2e})")
+    return (len(reasons) == 0), reasons
+
+
+def run_sleep_consolidation(
+    active_projector: TrainableNeuralKeyProjector,
+    current_gen: int,
+    mem_base_vecs: dict[str, Tensor],
+    train_pairs: Sequence[tuple[str, Tensor, str]],
+    eval_pairs: Sequence[tuple[str, Tensor, str]],
+    train_distractors: Sequence[Tensor] = (),
+    eval_distractors: Sequence[Tensor] = (),
+    sim_threshold: float = 0.60,
+    poison_block_rate: float = 1.0,
+    base_nll_drift: float = 0.0,
+    steps: int = 120,
+    lr: float = 2e-2,
+    temperature: float = 0.20,
+    seed: int = 42,
+    gen_dir: str | Path = DEFAULT_GENERATIONS_DIR,
+    evolution_log_path: str | Path = DEFAULT_EVOLUTION_LOG,
+) -> tuple[TrainableNeuralKeyProjector, int, dict[str, Any]]:
+    """Clone active gen_N -> contrastive Sleep update -> Shadow Gate -> Promote or Auto-Rollback."""
+    tr_q = {re.sub(r"\s+", " ", q.strip().lower()) for q, _, _ in train_pairs}
+    ev_q = {re.sub(r"\s+", " ", q.strip().lower()) for q, _, _ in eval_pairs}
+    overlap = len(tr_q & ev_q)
+    if overlap > 0:
+        raise ValueError(f"Sleep split leakage: {overlap} query overlap between train and held-out eval")
+
+    dev = next(active_projector.parameters()).device
+    active_sha = active_projector.state_sha256()
+    base_metrics = evaluate_shadow_gate(
+        active_projector,
+        mem_base_vecs,
+        eval_pairs,
+        eval_distractors,
+        sim_threshold=sim_threshold,
+        poison_block_rate=poison_block_rate,
+        base_nll_drift=base_nll_drift,
+    )
+
+    # Clone into isolated candidate (NEVER mutate active_projector unless Shadow Gate passes!)
+    cand = copy.deepcopy(active_projector).to(device=dev)
+    cand.train()
+    torch.manual_seed(seed)
+
+    fids = list(mem_base_vecs.keys())
+    fid_to_idx = {f: i for i, f in enumerate(fids)}
+    m_raw = torch.stack([mem_base_vecs[f].to(device=dev, dtype=torch.float32) for f in fids], dim=0)
+    m_raw_u = F.normalize(m_raw, dim=-1)
+    valid_train = [(q, v.to(device=dev, dtype=torch.float32), fid_to_idx[fid]) for q, v, fid in train_pairs if fid in fid_to_idx]
+
+    if valid_train:
+        q_raw = torch.stack([v for _, v, _ in valid_train], dim=0)
+        targets = torch.tensor([ti for _, _, ti in valid_train], dtype=torch.long, device=dev)
+        d_raw = (
+            torch.stack([d.to(device=dev, dtype=torch.float32) for d in train_distractors], dim=0)
+            if train_distractors
+            else None
+        )
+        d_raw_u = F.normalize(d_raw, dim=-1) if d_raw is not None else None
+        opt = torch.optim.AdamW(
+            [
+                {"params": [cand.fc1.weight, cand.fc2.weight], "lr": lr, "weight_decay": 2e-2},
+                {"params": [cand.gate], "lr": lr * 2.5, "weight_decay": 0.0},
+            ]
+        )
+        repel_margin = sim_threshold - 0.30
+        for _ in range(steps):
+            opt.zero_grad(set_to_none=True)
+            m_proj = cand(m_raw)
+            q_proj = cand(q_raw)
+            logits = (q_proj @ m_proj.T) / temperature
+            loss = F.cross_entropy(logits, targets)
+            pos_cos = (q_proj * m_proj[targets]).sum(dim=-1)
+            loss = loss + 0.5 * F.relu(0.85 - pos_cos).mean()
+            # Strong subspace anchor + small residual gate trust region to prevent sphere warping
+            anchor_cos = (m_proj * m_raw_u).sum(dim=-1)
+            loss = loss + 1.0 * F.relu(0.92 - anchor_cos).mean()
+            loss = loss + 0.05 * (torch.tanh(cand.gate) ** 2).mean()
+            # Keep orthogonal background directions unwarped (prevents pulling unseen distractors in)
+            bg_dir = torch.randn((16, cand.d_key), device=dev, dtype=torch.float32)
+            bg_u = F.normalize(bg_dir, dim=-1)
+            bg_proj = cand(bg_u)
+            loss = loss + 1.0 * F.relu(0.90 - (bg_proj * bg_u).sum(dim=-1)).mean()
+            bg_max = (bg_proj @ m_proj.T).max(dim=-1).values
+            loss = loss + 0.5 * F.relu(bg_max - repel_margin).mean()
+            if d_raw is not None and d_raw_u is not None:
+                d_proj = cand(d_raw)
+                d_max = (d_proj @ m_proj.T).max(dim=-1).values
+                loss = loss + 1.5 * F.relu(d_max - repel_margin).mean()
+                loss = loss + 0.5 * F.relu(0.90 - (d_proj * d_raw_u).sum(dim=-1)).mean()
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(cand.parameters(), 2.0)
+            opt.step()
+    cand.eval()
+
+    cand_sha = cand.state_sha256()
+    cand_metrics = evaluate_shadow_gate(
+        cand,
+        mem_base_vecs,
+        eval_pairs,
+        eval_distractors,
+        sim_threshold=sim_threshold,
+        poison_block_rate=poison_block_rate,
+        base_nll_drift=base_nll_drift,
+    )
+
+    promoted, fail_reasons = _check_shadow_promotion(base_metrics, cand_metrics)
+    saved_path: str | None = None
+    saved_mode: str | None = None
+    new_gen = current_gen
+    chosen_proj = active_projector
+    decision = "ROLLED_BACK"
+
+    if promoted:
+        new_gen = current_gen + 1
+        dest = Path(gen_dir) / f"novus_gen_{new_gen}.pt"
+        _, saved_mode = cand.save_generation(
+            dest,
+            gen_id=new_gen,
+            meta={
+                "from_gen": current_gen,
+                "parent_sha256": active_sha,
+                "baseline_metrics": base_metrics,
+                "candidate_metrics": cand_metrics,
+                "train_count": len(valid_train),
+                "eval_count": len(eval_pairs),
+            },
+        )
+        saved_path = str(dest)
+        chosen_proj = cand
+        decision = "PROMOTED"
+
+    report: dict[str, Any] = {
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+        "decision": decision,
+        "from_gen": int(current_gen),
+        "to_gen": int(new_gen),
+        "active_sha256": active_sha,
+        "candidate_sha256": cand_sha,
+        "saved_path": saved_path,
+        "saved_mode": saved_mode,
+        "train_count": len(valid_train),
+        "eval_count": len(eval_pairs),
+        "overlap_count": overlap,
+        "baseline_metrics": base_metrics,
+        "candidate_metrics": cand_metrics,
+        "fail_reasons": fail_reasons,
+    }
+    append_evolution_log(evolution_log_path, report)
+    return chosen_proj, new_gen, report

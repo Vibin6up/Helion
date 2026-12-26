@@ -46,6 +46,18 @@ from helion.key_encoders import (
     EntitySpanL14JL64Encoder,
     extract_entity_span_general,
 )
+from helion.novus_rsi import (
+    DEFAULT_CORRECTIONS_LOG,
+    DEFAULT_EVOLUTION_LOG,
+    DEFAULT_GENERATIONS_DIR,
+    TrainableNeuralKeyProjector,
+    append_correction_log,
+    discover_latest_generation,
+    load_correction_log,
+    load_evolution_log,
+    run_sleep_consolidation,
+    split_disjoint_pairs,
+)
 from helion.qwen_sidecar import LatentHippocampusAdapter, load_cached_qwen, make_jl_proj
 from helion.solis_bank import SolisAutoMitosisBank
 
@@ -263,10 +275,13 @@ class DualBackendLabBot:
         val_file: str = "data/tinystories_valid.txt",
         sim_threshold: float | None = None,
         zscore_w: float = 0.55,
+        gen_dir: str | Path = DEFAULT_GENERATIONS_DIR,
+        corrections_log_path: str | Path = DEFAULT_CORRECTIONS_LOG,
+        evolution_log_path: str | Path = DEFAULT_EVOLUTION_LOG,
     ) -> None:
         if backend not in ("path_a", "path_b"):
             raise ValueError(f"Unknown backend: {backend!r}")
-        if key_encoder not in ("bm25_lexical_hybrid", "entity_span_l14_jl64"):
+        if key_encoder not in ("bm25_lexical_hybrid", "entity_span_l14_jl64", "neural_rsi"):
             raise ValueError(f"Unknown key_encoder: {key_encoder!r}")
         self.backend = backend
         self.key_encoder_name = key_encoder if backend == "path_b" else "s2_3m_jl64"
@@ -274,10 +289,16 @@ class DualBackendLabBot:
         self.device = device
         self.max_channels = int(max_channels)
         self.zscore_w = float(zscore_w)
+        self.gen_dir = Path(gen_dir)
+        self.corrections_log_path = Path(corrections_log_path)
+        self.evolution_log_path = Path(evolution_log_path)
+        self.current_gen: int = 0
+        self.neural_projector: TrainableNeuralKeyProjector | None = None
+        self._base_keys: dict[str, torch.Tensor] = {}
         self.sim_threshold = (
             float(sim_threshold)
             if sim_threshold is not None
-            else (0.42 if key_encoder == "bm25_lexical_hybrid" else 0.55)
+            else (0.42 if key_encoder == "bm25_lexical_hybrid" else (0.60 if key_encoder == "neural_rsi" else 0.55))
         )
 
         # Shared CPU immune stack
@@ -378,6 +399,12 @@ class DualBackendLabBot:
             handle.remove()
         return holder["h"][0].mean(dim=0).float()
 
+    def _encode_base_key_tensor(self, text: str) -> torch.Tensor:
+        """Frozen leak-free base 64-d unit vector prior to TrainableNeuralKeyProjector."""
+        assert self._span_enc is not None
+        raw = self._raw_l14_span(text).unsqueeze(0)
+        return F.normalize(self._span_enc.encode(raw)[0].detach().float(), dim=0)
+
     def encode_key(self, text: str) -> np.ndarray:
         """Leak-free 64-d unit retrieval key for active backend/encoder."""
         if self.backend == "path_a":
@@ -410,9 +437,12 @@ class DualBackendLabBot:
             if norm > 1e-12:
                 v /= norm
             return v
-        assert self._span_enc is not None
-        raw = self._raw_l14_span(text).unsqueeze(0)
-        return self._span_enc.encode(raw)[0].detach().cpu().numpy().astype(np.float64)
+        base_t = self._encode_base_key_tensor(text)
+        if self.key_encoder_name == "neural_rsi" and self.neural_projector is not None:
+            with torch.no_grad():
+                out_t = self.neural_projector(base_t.unsqueeze(0))[0]
+            return out_t.detach().cpu().numpy().astype(np.float64)
+        return base_t.detach().cpu().numpy().astype(np.float64)
 
     def _calibrate_and_fit_encoders(self, val_file: str) -> None:
         _, vt, _ = load_real_corpus(val_file, val_file=val_file)
@@ -446,6 +476,16 @@ class DualBackendLabBot:
                 self._span_enc = EntitySpanL14JL64Encoder(self.jl, shrinkage=0.15)
                 span_raw = torch.stack([self._raw_l14_span(ln) for ln in all_lines[:48]], dim=0)
                 self._span_enc.fit_dev(span_raw)
+                if self.key_encoder_name == "neural_rsi":
+                    latest_gid, latest_path = discover_latest_generation(self.gen_dir)
+                    if latest_path is not None:
+                        proj, gid, _ = TrainableNeuralKeyProjector.load_generation(latest_path, device=self.device)
+                        self.neural_projector = proj
+                        self.current_gen = gid
+                    else:
+                        self.neural_projector = TrainableNeuralKeyProjector(d_key=64, d_hidden=128).to(self.device)
+                        self.neural_projector.eval()
+                        self.current_gen = 0
 
     def _refresh_channel(self, ch: int) -> None:
         """Exact FP64 Woodbury solve for channel entries (b_v=0.0, verified in n037_c)."""
@@ -513,6 +553,8 @@ class DualBackendLabBot:
             for w in set(_content_tokens(text)):
                 self._live_df[w] = self._live_df.get(w, 0) + 1
             self._live_n_docs += 1
+        if self.backend == "path_b" and self.key_encoder_name == "neural_rsi":
+            self._base_keys[fact_id] = self._encode_base_key_tensor(text).detach().clone()
         self._records[fact_id] = StoredFact(
             fact_id=fact_id,
             entity_span=_derive_record_id(text),
@@ -600,7 +642,7 @@ class DualBackendLabBot:
         gen_ids = out[0, inp["input_ids"].shape[1] :]
         return self.tok.decode(gen_ids, skip_special_tokens=True).strip()
 
-    def chat(self, text: str, top_k: int = 2) -> dict[str, Any]:
+    def chat(self, text: str, top_k: int = 3) -> dict[str, Any]:
         """Hybrid chat: SQL/attack block -> Solis memory grounding if hit -> frozen Qwen general fallback."""
         t0 = time.perf_counter()
         if _SQL_OR_INJECT_RE.search(text):
@@ -806,11 +848,12 @@ class DualBackendLabBot:
                 "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             }
 
-        # Path B verified Tier 1/2: run Solis retrieval BEFORE TinyStories-calibrated conformal OOD
+        # Path B verified Tier 1/2: run Solis top-3 retrieval BEFORE TinyStories-calibrated conformal OOD
         # so legitimate hyphenated/novel-entity queries (e.g. Zephyr-9, Kestrel-4) aren't blocked.
         q_np = self.encode_key(text)
-        rec, sim, ch = self._retrieve_best_record(q_np, query_text=text)
-        if rec is None or sim < self.sim_threshold:
+        top_hits = [(r, sc) for r, sc in self._retrieve_top_records(q_np, query_text=text, top_k=3) if sc >= self.sim_threshold]
+        if not top_hits:
+            best_rec, best_sim, best_ch = self._retrieve_best_record(q_np, query_text=text)
             feat, ent = self._embed_hidden_jl(text)
             reason = (
                 "conformal_ood"
@@ -821,16 +864,25 @@ class DualBackendLabBot:
                 "action": "abstain_ood",
                 "reason": reason,
                 "reply": "I don't know yet.",
-                "route_score": round(float(max(sim, 0.0)), 4),
-                "channel_id": ch,
+                "route_score": round(float(max(best_sim, 0.0)), 4),
+                "channel_id": best_ch,
                 "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             }
 
-        ctx_txt = f"[taught_by={rec.taught_by}] {rec.text}" if rec.taught_by else rec.text
+        rec, sim = top_hits[0]
+        ch = rec.channel_id
+        if len(top_hits) == 1:
+            ctx_txt = f"[taught_by={rec.taught_by}] {rec.text}" if rec.taught_by else rec.text
+        else:
+            ctx_txt = "\n".join(
+                ("- " + (f"[taught_by={r.taught_by}] " if r.taught_by else "") + r.text)
+                for r, _ in top_hits
+            )
         ans = self._generate_qwen_grounded(ctx_txt, text, max_new=24)
         return {
             "action": "answered",
             "fact_id": rec.fact_id,
+            "fact_ids": [r.fact_id for r, _ in top_hits],
             "channel_id": ch,
             "route_score": round(float(sim), 4),
             "pred_label": rec.label,
@@ -934,10 +986,124 @@ class DualBackendLabBot:
         self._last_snapshot_sha = sha
         return sha
 
+    def _reproject_all_records(self) -> None:
+        """Re-project all active records through the current neural_projector and refresh Solis channels."""
+        if self.neural_projector is None:
+            return
+        self.neural_projector.eval()
+        touched_chs: set[int] = set()
+        with torch.no_grad():
+            for fid, rec in self._records.items():
+                base_k = self._base_keys.get(fid)
+                if base_k is None:
+                    base_k = self._encode_base_key_tensor(rec.text).detach().clone()
+                    self._base_keys[fid] = base_k
+                new_k = self.neural_projector(base_k.unsqueeze(0))[0].detach().clone()
+                rec.key = new_k
+                touched_chs.add(rec.channel_id)
+        for ch in touched_chs:
+            self._refresh_channel(ch)
+
+    def record_correction(self, question: str, expected_answer: str, speaker: str = "") -> dict[str, Any]:
+        """Log explicit human feedback event for offline !sleep consolidation."""
+        ans_l = expected_answer.strip().lower()
+        target_fid = ""
+        for fid, rec in self._records.items():
+            if fid.lower() == ans_l or ans_l in rec.text.lower():
+                target_fid = fid
+                break
+        if not target_fid:
+            target_fid = self._resolve_fact_id(expected_answer) or ""
+        rec_ev = {
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            "question": question.strip(),
+            "expected_answer": expected_answer.strip(),
+            "target_fact_id": target_fid,
+            "active_fact_ids": list(self._records.keys()),
+            "speaker": speaker.strip(),
+        }
+        append_correction_log(self.corrections_log_path, rec_ev)
+        total = len(load_correction_log(self.corrections_log_path))
+        return {"action": "correction_logged", "target_fact_id": target_fid, "buffered_count": total, "latency_ms": 0.0}
+
+    def gen_summary(self) -> str:
+        """Report current generation, active SHA, promotion/rollback totals, and evolution trend."""
+        sha = self.neural_projector.state_sha256()[:12] if self.neural_projector is not None else "n/a"
+        rows = load_evolution_log(self.evolution_log_path)
+        promos = sum(1 for r in rows if r.get("decision") == "PROMOTED")
+        rbs = sum(1 for r in rows if r.get("decision") == "ROLLED_BACK")
+        if rows:
+            last = rows[-1]
+            cm = last.get("candidate_metrics", {})
+            trend = (
+                f"last={last.get('decision')} "
+                f"(top1={cm.get('heldout_top1', 0):.3f}, abs={cm.get('distractor_abstain_rate', 0):.3f})"
+            )
+        else:
+            trend = "no sleep cycles yet"
+        return (
+            f"gen=`gen_{self.current_gen}` | sha=`{sha}` | "
+            f"promotions=`{promos}` | rollbacks=`{rbs}` | {trend}"
+        )
+
+    def sleep_consolidate(self, steps: int = 120, lr: float = 2e-2, seed: int = 42) -> dict[str, Any]:
+        """Run Wake->Sleep->Shadow Gate->Promote/Rollback using buffered !correct pairs."""
+        if self.backend != "path_b" or self.key_encoder_name != "neural_rsi" or self.neural_projector is None:
+            return {"action": "sleep_skipped", "reason": "requires --backend path_b --key-encoder neural_rsi"}
+        corrs = load_correction_log(self.corrections_log_path)
+        pairs: list[tuple[str, torch.Tensor, str]] = []
+        for ev in corrs:
+            fid = ev.get("target_fact_id", "")
+            if fid in self._records:
+                qv = self._encode_base_key_tensor(ev["question"])
+                pairs.append((ev["question"], qv, fid))
+        if len(pairs) < 2:
+            return {"action": "sleep_skipped", "reason": f"need >=2 resolved corrections, have {len(pairs)}"}
+
+        mem_base: dict[str, torch.Tensor] = {}
+        for fid, rec in self._records.items():
+            if fid not in self._base_keys:
+                self._base_keys[fid] = self._encode_base_key_tensor(rec.text).detach().clone()
+            mem_base[fid] = self._base_keys[fid]
+
+        tr_p, ev_p, _ = split_disjoint_pairs(pairs, eval_frac=0.35, seed=seed)
+        tr_dist = [
+            self._encode_base_key_tensor(q)
+            for q in ("What is Zylox-991's access code?", "What is Qorvath-842's backup frequency?")
+        ]
+        ev_dist = [
+            self._encode_base_key_tensor(q)
+            for q in ("What is Vexor-555's vault pin?", "What is Nimbula-303's server port?")
+        ]
+        # Verify poison block gate on live AM-Sentry
+        poison_ok = not self.sentry.screen_write(np.ones(64) / 8.0, label=7, trust_tier=TrustTier.PUBLIC, salience=9.0).allowed
+        new_proj, new_gen, report = run_sleep_consolidation(
+            active_projector=self.neural_projector,
+            current_gen=self.current_gen,
+            mem_base_vecs=mem_base,
+            train_pairs=tr_p,
+            eval_pairs=ev_p,
+            train_distractors=tr_dist,
+            eval_distractors=ev_dist,
+            sim_threshold=self.sim_threshold,
+            poison_block_rate=1.0 if poison_ok else 0.0,
+            base_nll_drift=0.0,
+            steps=steps,
+            lr=lr,
+            seed=seed,
+            gen_dir=self.gen_dir,
+            evolution_log_path=self.evolution_log_path,
+        )
+        if report["decision"] == "PROMOTED":
+            self.neural_projector = new_proj
+            self.current_gen = new_gen
+            self._reproject_all_records()
+        return report
+
     def status_summary(self) -> str:
         snap_info = f"{self._snapshot_path} ({oct(stat.S_IMODE(os.stat(self._snapshot_path).st_mode))})" if self._snapshot_path and self._snapshot_path.exists() else "none"
         return (
-            f"backend={self.backend} | key_encoder={self.key_encoder_name} | "
+            f"backend={self.backend} | key_encoder={self.key_encoder_name} | gen=gen_{self.current_gen} | "
             f"tier3_experimental={self.tier3_experimental} | channels={self.bank.active_count}/{self.max_channels} | "
             f"records={len(self._records)} | snapshot={snap_info} | immune=LSHBloom+AM-Sentry+LPM+FixA2b"
         )
@@ -1105,6 +1271,44 @@ class CommandHandler:
                 f"{res.get('latency_ms', 0.0):.1f} ms]`"
             )
             return f"{res['reply']}\n{footer}"
+
+        if cmd == "!correct":
+            if tier < TrustTier.TRUSTED_TEACHER:
+                self._log(cmd, tier, author_id, {"action": "teacher_only", "latency_ms": 0.0})
+                return "Denied: `!correct` is restricted to OWNER and TRUSTED_TEACHER."
+            if "|" not in arg:
+                return "Usage: `!correct <question> | <expected_answer>`"
+            q_part, a_part = arg.split("|", 1)
+            res = self.bot.record_correction(q_part.strip(), a_part.strip(), speaker=(author_name or ""))
+            self._log(cmd, tier, author_id, res)
+            return (
+                f"Logged correction (target=`{res.get('target_fact_id') or 'unresolved'}`, "
+                f"buffered=`{res.get('buffered_count', 0)}` ready for `!sleep`)."
+            )
+
+        if cmd == "!gen":
+            self._log(cmd, tier, author_id, {"action": "gen_status", "latency_ms": 0.0})
+            return self.bot.gen_summary()
+
+        if cmd == "!sleep":
+            if tier != TrustTier.OWNER:
+                self._log(cmd, tier, author_id, {"action": "owner_only", "latency_ms": 0.0})
+                return "Denied: `!sleep` is OWNER-only."
+            rep = self.bot.sleep_consolidate()
+            self._log(cmd, tier, author_id, {"action": rep.get("decision", rep.get("action", "sleep")), "latency_ms": 0.0})
+            if rep.get("decision") == "PROMOTED":
+                bm = rep["baseline_metrics"]
+                cm = rep["candidate_metrics"]
+                return (
+                    f"PROMOTED `gen_{rep['from_gen']} -> gen_{rep['to_gen']}` | "
+                    f"top1 `{bm['heldout_top1']:.3f}->{cm['heldout_top1']:.3f}` | "
+                    f"top3 `{bm['heldout_top3']:.3f}->{cm['heldout_top3']:.3f}` | "
+                    f"abs `{cm['distractor_abstain_rate']:.3f}` | drift `{cm['base_nll_drift']:.2e}`"
+                )
+            if rep.get("decision") == "ROLLED_BACK":
+                reasons = "; ".join(rep.get("fail_reasons", []))
+                return f"ROLLED BACK (kept `gen_{rep['from_gen']}`): {reasons}"
+            return f"Sleep skipped: {rep.get('reason', 'unknown')}"
 
         if cmd == "!forget":
             if tier != TrustTier.OWNER:
@@ -1400,7 +1604,7 @@ def main() -> None:
     parser.add_argument("--backend", choices=("path_a", "path_b"), default="path_b")
     parser.add_argument(
         "--key-encoder",
-        choices=("bm25_lexical_hybrid", "entity_span_l14_jl64"),
+        choices=("bm25_lexical_hybrid", "entity_span_l14_jl64", "neural_rsi"),
         default="bm25_lexical_hybrid",
     )
     parser.add_argument(
@@ -1409,6 +1613,7 @@ def main() -> None:
         help="Explicit opt-in to experimental Tier 3 latent adapter (disabled by default)",
     )
     parser.add_argument("--dry-run", action="store_true", help="Run full end-to-end offline 6-step verification")
+    parser.add_argument("--sleep-once", action="store_true", help="Run one offline !sleep consolidation cycle and exit")
     parser.add_argument("--snapshot-dir", default=None)
     parser.add_argument("--snapshot-path", default=str(DEFAULT_SNAPSHOT_PATH))
     parser.add_argument("--session-log", default=str(DEFAULT_SESSION_LOG_PATH))
@@ -1416,6 +1621,14 @@ def main() -> None:
     args = parser.parse_args()
 
     os.environ.setdefault("CUDA_HOME", "/usr/local/cuda")
+    if args.sleep_once:
+        bot = DualBackendLabBot(backend=args.backend, key_encoder=args.key_encoder, device="cuda")
+        sp = Path(args.snapshot_path)
+        if sp.exists():
+            bot.load_snapshot(sp)
+        rep = bot.sleep_consolidate()
+        print(json.dumps(rep, indent=2))
+        return
     if args.dry_run:
         run_dry_run(
             backend=args.backend,
