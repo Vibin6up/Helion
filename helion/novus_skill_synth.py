@@ -831,17 +831,28 @@ def run_skill_synthesis_cycle(
 
     prev_error: str | None = None
     verified_mod: SynthesizedSkillModule | None = None
+    failed_source_cache: dict[str, str] = {}
+    cache_hits = 0
     attempts = 0
+    import hashlib
+
     for it in range(1, max(1, int(max_iters)) + 1):
         attempts = it
         src = eff_backend.propose(spec, train_ex, prev_error=prev_error)
+        src_sha = hashlib.sha256(src.encode("utf-8")).hexdigest()[:16]
+        if src_sha in failed_source_cache:
+            cache_hits += 1
+            prev_error = failed_source_cache[src_sha]
+            continue
         safe, violations = verify_ast_safety(src)
         if not safe:
             prev_error = "ast_rejected: " + "; ".join(violations)
+            failed_source_cache[src_sha] = prev_error
             continue
         sb = run_in_sandbox(src, [c["operands"] for c in eval_ex])
         if not sb.get("ok"):
             prev_error = str(sb.get("error", "sandbox_failed"))
+            failed_source_cache[src_sha] = prev_error
             continue
         eval_ok = 0
         for got, c in zip(sb["results"], eval_ex):
@@ -850,11 +861,13 @@ def run_skill_synthesis_cycle(
                 eval_ok += 1
         if eval_ok != len(eval_ex):
             prev_error = f"eval_failed: {eval_ok}/{len(eval_ex)} exact matches"
+            failed_source_cache[src_sha] = prev_error
             continue
         mod = SynthesizedSkillModule(spec=spec, source_code=src)
         ood_res = mod.ood_scale_eval(scale_factors=(2, 4), seed=seed + 101)
         if float(ood_res.get("pass_rate", 0.0)) < 1.0 - 1e-6:
             prev_error = f"ood_scale_failed: {ood_res.get('passed')}/{ood_res.get('total')} ({ood_res.get('pass_rate')})"
+            failed_source_cache[src_sha] = prev_error
             continue
         verified_mod = mod
         break
@@ -866,6 +879,7 @@ def run_skill_synthesis_cycle(
             "spec_id": spec_id,
             "module_id": spec.module_id,
             "attempts": attempts,
+            "cache_hits": cache_hits,
             "from_gen": active_gen,
             "to_gen": active_gen,
             "active_sha256": active_sha,

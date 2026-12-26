@@ -122,3 +122,11 @@ Archived review: [2026-12-25_astra_review_24c941f.md](docs/reviews/2026-12-25_as
 - **`P1.3` MQAR & `F3-B`:** Orthogonal-subspace / noisy associative microbenchmarks (not general natural-language long-context or latent rule transfer).
 - **`discord_lab.py`:** Verified as a **label-level** dual-backend dry-run harness (routing, trust tiers, abstention, `0o600` snapshot, and oblique-nullspace deletion). It constructs `LatentHippocampusAdapter` at init but does not yet put the adapter on the live generation path.
 - **Historical receipts preserved:** All prior JSON/CSV receipts under `results/` (`n035`, `n036`, `p4_rsi_closed_loop.json`, etc.) remain untouched; replacement evaluations use new run IDs (`n037+`) and fresh paths under `results/n037/`.
+
+## Conceptual Acknowledgments & Clean-Room References
+
+Phase 6 introduces **100% clean-room original Python/NumPy/PyTorch implementations** (zero external source code, CUDA kernels, or weights copied). We gratefully acknowledge the following public works for conceptual/mathematical inspiration:
+
+- **[evaccorp/MarsMV4](https://github.com/evaccorp/MarsMV4):** Conceptual inspiration for metric-polar ($p=1/4$) preconditioning with RMS norm grafting, WSD ($1 - \sqrt{q}$) cooldown scheduling, 12-FLOP zero-SFU dyadic $S^2$ unitarity, symmetric `INT8`/`Q1.15` spinor quantization, Kadanoff Micro → Macro domain spinor V-Cycle routing, and unified single-tree search coherence.
+- **[mbzuai-oryx/LoopedWSP](https://github.com/mbzuai-oryx/LoopedWSP)** ([arXiv:2612.41432](https://arxiv.org/abs/2612.41432), MIT): Looped weight-space discrete skill compilation and per-loop state snapping.
+- **[SachekDenis/SpinorMind](https://github.com/SachekDenis/SpinorMind)** (MIT): Critically Damped GENERIC Lyapunov stopping energy for test-time relaxation halting.

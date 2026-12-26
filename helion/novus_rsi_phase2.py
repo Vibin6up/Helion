@@ -621,12 +621,38 @@ def _evaluate_verifiable_e2e(
     comp_passed = 0
     comp_total = 0
     mh_reasoner = None
+    tree_planner = None
     if any(p.domain == "multihop_fact_skill" for p in problems):
         from helion.novus_multihop import MultiHopReasoner
 
         mh_reasoner = MultiHopReasoner(max_hops=3)
+    if any(p.domain == "tree_plan_3hop" for p in problems):
+        from helion.novus_tree_planner import UnifiedSearchTree
+
+        tree_planner = UnifiedSearchTree(max_hops=5)
 
     for prob in problems:
+        if prob.domain == "tree_plan_3hop" and tree_planner is not None and skill_registry is not None:
+            tp_res = tree_planner.plan_with_projector(
+                bot,
+                projector,
+                mem_base,
+                prob.question,
+                sim_threshold=sim_threshold,
+                skill_registry=skill_registry,
+            )
+            if tp_res is not None:
+                used_compiled = True
+                reply = str(tp_res.get("reply", ""))
+            else:
+                used_compiled = False
+                reply = "I don't know yet."
+            ok, _ = domain.verify(prob, reply)
+            passed += int(ok)
+            if used_compiled:
+                comp_total += 1
+                comp_passed += int(ok)
+            continue
         if prob.domain == "multihop_fact_skill" and mh_reasoner is not None and skill_registry is not None:
             mh_res = mh_reasoner.reason_with_projector(
                 bot,
@@ -766,6 +792,7 @@ def run_autonomous_evolution(
     lr: float = 6e-3,
     train_override_pairs: Sequence[tuple[str, Tensor, str]] | None = None,
     skill_registry: Any | None = None,
+    optimizer_mode: str = "adamw",
 ) -> dict[str, Any]:
     """Autonomous Phase 2/3 evolve cycle: practice -> clone -> train -> Dual Shadow Gate -> promote/rollback."""
     if bot.backend != "path_b" or bot.key_encoder_name != "neural_rsi" or bot.neural_projector is None:
@@ -778,14 +805,20 @@ def run_autonomous_evolution(
     with evolution_file_lock(lock_path):
         ensure_skill_cards(bot, dom)
         mh_domains: list[Any] = []
+        tp_domains: list[Any] = []
         from helion.novus_multihop import MultiHopVerifiableDomain, ensure_multihop_facts
+        from helion.novus_tree_planner import TreePlanVerifiableDomain
 
-        if isinstance(dom, MultiHopVerifiableDomain):
-            mh_domains.append(dom)
-        elif isinstance(dom, CompositeVerifiableDomain):
-            mh_domains.extend(d for d in dom.domains if isinstance(d, MultiHopVerifiableDomain))
+        sub_all = dom.domains if isinstance(dom, CompositeVerifiableDomain) else [dom]
+        for sd in sub_all:
+            if isinstance(sd, MultiHopVerifiableDomain):
+                mh_domains.append(sd)
+            elif isinstance(sd, TreePlanVerifiableDomain):
+                tp_domains.append(sd)
         for mhd in mh_domains:
             ensure_multihop_facts(bot, mhd)
+        for tpd in tp_domains:
+            ensure_multihop_facts(bot, tpd)
 
         if train_override_pairs is None:
             existing_rows = [r for r in load_practice_log(buf_path) if r.get("split") == "train"]
@@ -824,11 +857,34 @@ def run_autonomous_evolution(
             mem_base[fid] = bot._base_keys[fid]
 
         sub_domains = dom.domains if isinstance(dom, CompositeVerifiableDomain) else [dom]
-        has_phase5_dom = bool(mh_domains) or any(d.name == "synthesized_skills" for d in sub_domains)
+        has_s2_loop = any(d.name == "s2_loop_dynamics" for d in sub_domains)
+        has_phase5_dom = (
+            bool(mh_domains)
+            or bool(tp_domains)
+            or any(d.name == "synthesized_skills" for d in sub_domains)
+        )
 
         # Build autonomous verifiable train pairs (misses prioritized + passes for 5-family balance)
         if train_override_pairs is not None:
             ver_train_pairs = list(train_override_pairs)
+        elif has_s2_loop:
+            ver_train_pairs = []
+            seen_tr_q: set[str] = set()
+            fam_counts: dict[str, int] = {}
+            for d_sub in sub_domains:
+                if d_sub.name == "tree_plan_3hop":
+                    for q_tp, fid_tp in d_sub.sample_routing_pairs("train", n=12, seed=seed):
+                        if fid_tp in mem_base and _norm_q(q_tp) not in seen_tr_q:
+                            seen_tr_q.add(_norm_q(q_tp))
+                            ver_train_pairs.append((q_tp, bot._encode_base_key_tensor(q_tp), fid_tp))
+                else:
+                    for p_s in d_sub.sample_problems("train", n=max(4, len(d_sub.rule_cards()) * 3), seed=seed):
+                        if p_s.target_fact_id in mem_base and fam_counts.get(p_s.target_fact_id, 0) < 3:
+                            nq = _norm_q(p_s.question)
+                            if nq not in seen_tr_q:
+                                seen_tr_q.add(nq)
+                                ver_train_pairs.append((p_s.question, bot._encode_base_key_tensor(p_s.question), p_s.target_fact_id))
+                                fam_counts[p_s.target_fact_id] = fam_counts.get(p_s.target_fact_id, 0) + 1
         elif has_phase5_dom:
             ver_train_pairs = []
             seen_tr_q: set[str] = set()
@@ -844,7 +900,7 @@ def run_autonomous_evolution(
                                 ver_train_pairs.append((p_s.question, bot._encode_base_key_tensor(p_s.question), p_s.target_fact_id))
                                 fam_counts[p_s.target_fact_id] = fam_counts.get(p_s.target_fact_id, 0) + 1
             for p_bal in dom.sample_problems(split="train", n=max(24, int(n_practice)), seed=seed):
-                if p_bal.domain in ("multihop_fact_skill", "synthesized_skills"):
+                if p_bal.domain in ("multihop_fact_skill", "synthesized_skills", "tree_plan_3hop"):
                     continue
                 if p_bal.target_fact_id in mem_base and fam_counts.get(p_bal.target_fact_id, 0) < 2:
                     nq = _norm_q(p_bal.question)
@@ -856,6 +912,13 @@ def run_autonomous_evolution(
                 for q_mh, fid_mh in mhd.sample_routing_pairs("train", n=12, seed=seed):
                     if fid_mh in mem_base:
                         ver_train_pairs.append((q_mh, bot._encode_base_key_tensor(q_mh), fid_mh))
+            for tpd in tp_domains:
+                for q_tp, fid_tp in tpd.sample_routing_pairs("train", n=12, seed=seed):
+                    if fid_tp in mem_base:
+                        nq = _norm_q(q_tp)
+                        if nq not in seen_tr_q:
+                            seen_tr_q.add(nq)
+                            ver_train_pairs.append((q_tp, bot._encode_base_key_tensor(q_tp), fid_tp))
         else:
             buf_rows = [
                 r for r in load_practice_log(buf_path)
@@ -900,12 +963,18 @@ def run_autonomous_evolution(
         ver_eval_pairs = [
             (p.question, bot._encode_base_key_tensor(p.question), p.target_fact_id)
             for p in eval_probs
-            if p.domain != "multihop_fact_skill"
+            if p.domain not in ("multihop_fact_skill", "tree_plan_3hop")
         ]
         for mhd in mh_domains:
             for q_mh, fid_mh in mhd.sample_routing_pairs("eval", n=12, seed=eval_seed):
                 if fid_mh in mem_base:
                     ver_eval_pairs.append((q_mh, bot._encode_base_key_tensor(q_mh), fid_mh))
+        seen_ev_q = {_norm_q(q) for q, _, _ in ver_eval_pairs}
+        for tpd in tp_domains:
+            for q_tp, fid_tp in tpd.sample_routing_pairs("eval", n=12, seed=eval_seed):
+                if fid_tp in mem_base and _norm_q(q_tp) not in seen_ev_q:
+                    seen_ev_q.add(_norm_q(q_tp))
+                    ver_eval_pairs.append((q_tp, bot._encode_base_key_tensor(q_tp), fid_tp))
 
         tr_norm = {_norm_q(q) for q, _, _ in combined_train}
         ev_norm = {_norm_q(q) for q, _, _ in ver_eval_pairs + human_eval}
@@ -948,7 +1017,30 @@ def run_autonomous_evolution(
             else None
         )
 
-        if has_phase5_dom:
+        if has_s2_loop:
+            cand, best_step = train_projector_candidate(
+                active_projector=active_proj,
+                mem_base_vecs=mem_base,
+                train_pairs=combined_train,
+                train_distractors=tr_dist,
+                sim_threshold=eff_thr,
+                poison_block_rate=p_rate,
+                base_nll_drift=0.0,
+                steps=(90 if steps is None else steps),
+                lr=5e-3,
+                eval_steps=(90,),
+                distractor_anchor_weight=0.0,
+                distractor_repel_weight=5.0,
+                repel_margin_override=0.10,
+                cone_noise_std=0.25,
+                cone_noise_weight=5.0,
+                bg_weight=0.0,
+                use_raw_cone_mean=True,
+                use_cosine_lr=False,
+                optimizer_mode=("metric_polar" if optimizer_mode == "adamw" else optimizer_mode),
+                seed=(42 if seed is None else int(seed)),
+            )
+        elif has_phase5_dom:
             cand, best_step = train_projector_candidate(
                 active_projector=active_proj,
                 mem_base_vecs=mem_base,
@@ -968,6 +1060,7 @@ def run_autonomous_evolution(
                 bg_weight=0.0,
                 use_raw_cone_mean=True,
                 use_cosine_lr=False,
+                optimizer_mode=optimizer_mode,
                 seed=(42 if seed is None else int(seed)),
             )
         else:
@@ -981,6 +1074,7 @@ def run_autonomous_evolution(
                 base_nll_drift=0.0,
                 steps=steps,
                 lr=lr,
+                optimizer_mode=optimizer_mode,
                 seed=(42 if seed is None else int(seed)),
             )
         cand_sha = cand.state_sha256()

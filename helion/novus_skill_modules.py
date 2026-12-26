@@ -935,3 +935,12 @@ def build_default_skill_registry() -> CompiledSkillRegistry:
     ):
         reg.register(mod, require_ood_pass=True)
     return reg
+
+
+def register_phase6_skills(reg: CompiledSkillRegistry) -> CompiledSkillRegistry:
+    """Register Phase 6 clean-room dyadic S^2 looped skill without altering 7-module Phase 3 default."""
+    from helion.novus_s2_loop import LoopedS2PathModule
+
+    if reg.lookup("skill_s2_loop") is None:
+        reg.register(LoopedS2PathModule(), require_ood_pass=True)
+    return reg

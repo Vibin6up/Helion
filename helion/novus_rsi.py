@@ -464,6 +464,7 @@ def train_projector_candidate(
     bg_weight: float = 0.5,
     use_raw_cone_mean: bool = False,
     use_cosine_lr: bool = True,
+    optimizer_mode: str = "adamw",
 ) -> tuple[TrainableNeuralKeyProjector, int]:
     """Clone active_projector and run bounded cone-aware trust-region training.
 
@@ -500,17 +501,36 @@ def train_projector_candidate(
             cone_mean = F.normalize(d_raw.mean(dim=0, keepdim=True), dim=-1)
         else:
             cone_mean = F.normalize(d_base.mean(dim=0, keepdim=True), dim=-1) if d_base is not None else None
-        opt = torch.optim.AdamW(
-            [
-                {"params": [cand.fc1.weight, cand.fc2.weight], "lr": lr, "weight_decay": 5e-2},
-                {"params": [cand.gate], "lr": lr * 4.0, "weight_decay": 0.0},
-            ]
-        )
-        sched = (
-            torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(eff_steps, 1), eta_min=lr * 0.1)
-            if use_cosine_lr
-            else None
-        )
+        swa = None
+        if optimizer_mode == "metric_polar":
+            from helion.novus_polar_opt import (
+                MetricPolarOptimizer,
+                SWAAccumulator,
+                WSDCooldownScheduler,
+            )
+
+            opt: torch.optim.Optimizer = MetricPolarOptimizer(
+                [
+                    {"params": [cand.fc1.weight, cand.fc2.weight], "lr": lr, "weight_decay": 5e-2},
+                    {"params": [cand.gate], "lr": lr * 4.0, "weight_decay": 0.0},
+                ],
+                polar_p=0.25,
+                ns_iters=5,
+            )
+            sched: Any = WSDCooldownScheduler(opt, total_steps=max(eff_steps, 1), cooldown_frac=0.30, min_lr_ratio=0.10)
+            swa = SWAAccumulator(start_step=int(max(1, eff_steps * 0.80)))
+        else:
+            opt = torch.optim.AdamW(
+                [
+                    {"params": [cand.fc1.weight, cand.fc2.weight], "lr": lr, "weight_decay": 5e-2},
+                    {"params": [cand.gate], "lr": lr * 4.0, "weight_decay": 0.0},
+                ]
+            )
+            sched = (
+                torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(eff_steps, 1), eta_min=lr * 0.1)
+                if use_cosine_lr
+                else None
+            )
         repel_margin = float(repel_margin_override) if repel_margin_override is not None else max(0.10, sim_threshold - 0.15)
         pos_target = min(0.85, sim_threshold + 0.25)
         neg_margin = max(0.15, sim_threshold - 0.15)
@@ -559,6 +579,8 @@ def train_projector_candidate(
             opt.step()
             if sched is not None:
                 sched.step()
+            if swa is not None:
+                swa.update(cand, step)
             if step in ckpt_steps:
                 cand.eval()
                 with torch.no_grad():

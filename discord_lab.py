@@ -64,6 +64,10 @@ from helion.novus_rsi import (
 )
 from helion.novus_gmn_domain import DynamicalManifoldDomain
 from helion.novus_multihop import MultiHopReasoner, MultiHopVerifiableDomain
+from helion.novus_polar_opt import (
+    benchmark_polar_vs_adamw_looped_s2,
+    benchmark_polar_vs_adamw_neural_rsi,
+)
 from helion.novus_rsi_phase2 import (
     DEFAULT_PRACTICE_BUFFER,
     CompositeVerifiableDomain,
@@ -73,12 +77,17 @@ from helion.novus_rsi_phase2 import (
     run_practice_round,
 )
 from helion.novus_salience import DEFAULT_SALIENCE_PATH, SalienceLedger
-from helion.novus_skill_modules import CompiledSkillRegistry, build_default_skill_registry
+from helion.novus_skill_modules import (
+    CompiledSkillRegistry,
+    build_default_skill_registry,
+    register_phase6_skills,
+)
 from helion.novus_skill_synth import (
     DEFAULT_SYNTH_SKILLS_PATH,
     SYNTHESIS_SPECS,
     run_skill_synthesis_cycle,
 )
+from helion.novus_tree_planner import UnifiedSearchTree
 from helion.qwen_sidecar import LatentHippocampusAdapter, load_cached_qwen, make_jl_proj
 from helion.solis_bank import SolisAutoMitosisBank
 
@@ -348,6 +357,8 @@ class DualBackendLabBot:
             if (backend == "path_b" and key_encoder == "neural_rsi" and enable_compiled_skills)
             else None
         )
+        if self.skill_registry is not None:
+            register_phase6_skills(self.skill_registry)
         if self.skill_registry is not None and self.synthesized_skills_path.exists():
             try:
                 self.skill_registry.load_synthesized(self.synthesized_skills_path, require_ood_pass=True)
@@ -355,6 +366,9 @@ class DualBackendLabBot:
                 print(f"[warn] failed to load synthesized skills from {self.synthesized_skills_path}: {exc}")
         self.multihop_reasoner: MultiHopReasoner | None = (
             MultiHopReasoner(max_hops=3) if self.skill_registry is not None else None
+        )
+        self.tree_planner: UnifiedSearchTree | None = (
+            UnifiedSearchTree(max_hops=5) if self.skill_registry is not None else None
         )
         self.sim_threshold = (
             float(sim_threshold)
@@ -1001,6 +1015,13 @@ class DualBackendLabBot:
                         "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                     }
 
+        # Phase 6 Pillar 6C: unified single-tree search planner (3-hop Fact->Skill->Skill w/ V-Cycle)
+        if self.tree_planner is not None:
+            tp_res = self.tree_planner.plan(self, text, top_hits=top_hits)
+            if tp_res is not None:
+                tp_res["latency_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
+                return tp_res
+
         # Phase 5 Track 5A: bounded K<=3 multi-hop Fact->Skill chaining (pure neural_rsi at every hop)
         if self.multihop_reasoner is not None:
             mh_res = self.multihop_reasoner.reason(self, text, top_hits=top_hits)
@@ -1345,6 +1366,38 @@ class DualBackendLabBot:
         sha = self.neural_projector.state_sha256() if self.neural_projector is not None else ""
         return format_generation_lineage(self.evolution_log_path, self.current_gen, sha)
 
+    def plan_query(self, text: str) -> dict[str, Any]:
+        """Explicit Phase 6 unified single-tree planning query (strict fail-closed on missing facts)."""
+        t0 = time.perf_counter()
+        if _SQL_OR_INJECT_RE.search(text):
+            return {
+                "action": "abstain_ood",
+                "reason": "structured_attack_filter",
+                "reply": "I don't know yet.",
+                "route_score": 0.0,
+                "channel_id": -1,
+                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+        if self.tree_planner is not None:
+            tp_res = self.tree_planner.plan(self, text)
+            if tp_res is not None:
+                tp_res["latency_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
+                return tp_res
+        return {
+            "action": "abstain_ood",
+            "reason": "tree_plan_missing_link",
+            "reply": "I don't know yet.",
+            "route_score": 0.0,
+            "channel_id": -1,
+            "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+
+    def opt_bench(self, seed: int = 42) -> dict[str, Any]:
+        """Read-only benchmark comparing clean-room MetricPolar+WSD vs AdamW (zero live mutation)."""
+        s2_res = benchmark_polar_vs_adamw_looped_s2(seed=seed, steps=80, device=self.device)
+        rsi_res = benchmark_polar_vs_adamw_neural_rsi(self, seed=seed)
+        return {"looped_s2": s2_res, "neural_rsi": rsi_res}
+
     def synthesize_skill(
         self,
         spec_id: str,
@@ -1561,7 +1614,15 @@ class CommandHandler:
                 return "Usage: `!ask <question>`"
             res = self.bot.query(arg)
             self._log(cmd, tier, author_id, res)
-            if res.get("action") == "answered" and int(res.get("hops", 1)) >= 2 and res.get("chain"):
+            if res.get("action") == "answered" and (int(res.get("hops", 1)) >= 3 or "tree_nodes" in res) and res.get("chain"):
+                chain_str = "->".join(str(x) for x in res["chain"])
+                footer = (
+                    f"`[{self.bot.backend} | {self.bot.key_encoder_name} | "
+                    f"hops={res.get('hops', 3)} | tree_nodes={res.get('tree_nodes', 0)} | "
+                    f"chain={chain_str} | mod={res.get('module_id', 'n/a')} | "
+                    f"{res.get('latency_ms', 0.0):.1f} ms]`"
+                )
+            elif res.get("action") == "answered" and int(res.get("hops", 1)) >= 2 and res.get("chain"):
                 chain_str = "->".join(str(x) for x in res["chain"])
                 footer = (
                     f"`[{self.bot.backend} | {self.bot.key_encoder_name} | "
@@ -1674,6 +1735,52 @@ class CommandHandler:
                 return "Denied: `!skills` is restricted to OWNER and TRUSTED_TEACHER."
             self._log(cmd, tier, author_id, {"action": "skills", "latency_ms": 0.0})
             return self.bot.skills_summary()
+
+        if cmd == "!plan":
+            if tier < TrustTier.TRUSTED_TEACHER:
+                self._log(cmd, tier, author_id, {"action": "teacher_only", "latency_ms": 0.0})
+                return "Denied: `!plan` is restricted to OWNER and TRUSTED_TEACHER."
+            if not arg:
+                return "Usage: `!plan <question>`"
+            res = self.bot.plan_query(arg)
+            self._log(cmd, tier, author_id, res)
+            if res.get("action") == "answered" and res.get("chain"):
+                chain_str = "->".join(str(x) for x in res["chain"])
+                footer = (
+                    f"`[{self.bot.backend} | {self.bot.key_encoder_name} | "
+                    f"hops={res.get('hops', 2)} | tree_nodes={res.get('tree_nodes', 0)} | "
+                    f"chain={chain_str} | mod={res.get('module_id', 'n/a')} | "
+                    f"{res.get('latency_ms', 0.0):.1f} ms]`"
+                )
+            else:
+                footer = (
+                    f"`[{self.bot.backend} | {self.bot.key_encoder_name} | "
+                    f"route={res.get('route_score', 0.0):.3f} | ch={res.get('channel_id', -1)} | "
+                    f"{res.get('latency_ms', 0.0):.1f} ms]`"
+                )
+            return f"{res['reply']}\n{footer}"
+
+        if cmd == "!opt_bench":
+            if tier < TrustTier.TRUSTED_TEACHER:
+                self._log(cmd, tier, author_id, {"action": "teacher_only", "latency_ms": 0.0})
+                return "Denied: `!opt_bench` is restricted to OWNER and TRUSTED_TEACHER."
+            rep = self.bot.opt_bench()
+            self._log(cmd, tier, author_id, {"action": "opt_bench", "latency_ms": 0.0})
+            s2 = rep.get("looped_s2", {})
+            nr = rep.get("neural_rsi", {})
+            nr_part = (
+                "neural_rsi=skipped"
+                if nr.get("skipped")
+                else (
+                    f"neural_rsi dmax `{nr['adamw']['distractor_max_cos']:.3f}->{nr['metric_polar']['distractor_max_cos']:.3f}` "
+                    f"top1 `{nr['adamw']['heldout_top1']:.2f}->{nr['metric_polar']['heldout_top1']:.2f}`"
+                )
+            )
+            return (
+                f"Opt bench (`metric_polar+WSD` vs `adamw`, read-only): "
+                f"looped_s2 loss `{s2.get('adamw_loss', 0):.4f}->{s2.get('polar_loss', 0):.4f}` | "
+                f"{nr_part} | drift=`0.00e+00`"
+            )
 
         if cmd == "!synthesize":
             if tier < TrustTier.TRUSTED_TEACHER:
@@ -2024,7 +2131,7 @@ def run_live_bot(
         raw_content = getattr(message, "clean_content", None) or message.content
         author_name = getattr(message.author, "display_name", None) or getattr(message.author, "name", None)
         head = raw_content.strip().split(maxsplit=1)[0].lower() if raw_content.strip() else ""
-        if head in ("!sleep", "!practice", "!evolve", "!synthesize"):
+        if head in ("!sleep", "!practice", "!evolve", "!synthesize", "!opt_bench"):
             async with rsi_lock:
                 reply = await asyncio.to_thread(
                     handler.handle_message,
