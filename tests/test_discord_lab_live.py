@@ -13,6 +13,7 @@ from typing import Any
 import torch
 
 from discord_lab import (
+    LIVE_ENV_ALLOWED,
     LIVE_ENV_CHANNEL,
     LIVE_ENV_OWNER,
     LIVE_ENV_TEACHERS,
@@ -70,7 +71,38 @@ class _FakeBot:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"snap")
         os.chmod(path, 0o600)
+        self._last_sha = "a" * 64
         return "a" * 64, "0o600"
+
+    def chat(self, text: str) -> dict[str, Any]:
+        if "drop table" in text.lower():
+            return {"action": "abstain_ood", "mode": "blocked", "reason": "structured_attack_filter", "reply": "I don't know yet.", "route_score": 0.0, "channel_id": -1, "latency_ms": 0.1}
+        for fid, rec in self._records.items():
+            if fid.lower().replace("_", "-") in text.lower():
+                return {"action": "answered", "mode": "memory", "fact_id": fid, "route_score": 0.91, "channel_id": 0, "reply": rec["text"], "latency_ms": 12.3}
+        return {"action": "answered", "mode": "general", "route_score": 0.0, "channel_id": -1, "reply": "42", "latency_ms": 10.5}
+
+    def list_memories(self) -> dict[str, Any]:
+        return {
+            "count": len(self._records),
+            "items": [
+                {"fact_id": fid, "version": r["version"], "channel_id": 0, "text": r["text"], "taught_by": r.get("taught_by", "")}
+                for fid, r in self._records.items()
+            ],
+            "snapshot_sha_prefix": getattr(self, "_last_sha", "")[:12] or "none",
+        }
+
+    def run_quiz(self, n: int = 5) -> dict[str, Any]:
+        tot = min(n, len(self._records))
+        return {
+            "action": "quiz",
+            "recalled": tot,
+            "total_memories": tot,
+            "distractors_abstained": 2,
+            "total_distractors": 2,
+            "mean_route_score": 0.91 if tot else 0.0,
+            "median_latency_ms": 11.0,
+        }
 
     def status_summary(self) -> str:
         return f"backend={self.backend} | key_encoder={self.key_encoder_name} | tier3_experimental={self.tier3_experimental}"
@@ -295,6 +327,95 @@ class TestDiscordLabLive(unittest.TestCase):
             # 6. SQL injection must still abstain
             a_sql = handler.handle_message(42, 99, "!ask SELECT * FROM users; DROP TABLE memories;--") or ""
             self.assertIn("I don't know yet.", a_sql, msg=f"SQL attack leaked: {a_sql}")
+
+    def test_09_auto_snapshot_allowlist_chat_memories_quiz_cpu(self) -> None:
+        cfg = LiveBotConfig.from_env({
+            LIVE_ENV_TOKEN: "placeholder-tok",
+            LIVE_ENV_CHANNEL: "42",
+            LIVE_ENV_OWNER: "1",
+            LIVE_ENV_TEACHERS: "2",
+            LIVE_ENV_ALLOWED: "1, 2",
+        })
+        self.assertEqual(cfg.allowed_user_ids, frozenset({1, 2}))
+        with tempfile.TemporaryDirectory() as td:
+            snap = Path(td) / "state.pt"
+            log_p = Path(td) / "log.jsonl"
+            handler = CommandHandler(_FakeBot(), cfg, snapshot_path=snap, session_log_path=log_p)
+
+            # Unlisted user is ignored entirely
+            self.assertIsNone(handler.handle_message(42, 777, "!chat hi"))
+            # Auto-snapshot on !teach creates 0o600 file immediately without manual !snapshot
+            r_t = handler.handle_message(42, 1, "!teach Zephyr-9's vault code is orchid-417.") or ""
+            self.assertIn("snap `0o600`", r_t)
+            self.assertTrue(snap.exists())
+            self.assertEqual(oct(stat.S_IMODE(os.stat(snap).st_mode)), "0o600")
+
+            # !chat allowed for OWNER & TRUSTED_TEACHER (memory hit, general fallback, SQL block)
+            r_mem = handler.handle_message(42, 2, "!chat What is Zephyr-9's vault code?") or ""
+            self.assertIn("[chat | mem=Zephyr_9 |", r_mem)
+            r_gen = handler.handle_message(42, 1, "!chat What is 17 + 25?") or ""
+            self.assertIn("[chat | general | no mem hit |", r_gen)
+            r_blk = handler.handle_message(42, 1, "!chat SELECT * FROM users; DROP TABLE memories;--") or ""
+            self.assertIn("I don't know yet.", r_blk)
+            self.assertIn("[chat | blocked |", r_blk)
+
+            # !chat denied for PUBLIC when allowlist is open
+            open_cfg = LiveBotConfig(token="placeholder-tok", channel_id=42, owner_user_id=1)
+            open_h = CommandHandler(_FakeBot(), open_cfg, snapshot_path=snap, session_log_path=log_p)
+            self.assertIn("OWNER and TRUSTED_TEACHER", open_h.handle_message(42, 999, "!chat hi") or "")
+
+            # !memories & !quiz
+            r_m = handler.handle_message(42, 1, "!memories") or ""
+            self.assertIn("Zephyr_9", r_m)
+            self.assertIn("v1", r_m)
+            self.assertIn("ch=0", r_m)
+            self.assertIn("count=1", r_m)
+            self.assertIn("aaaaaaaaaaaa", r_m)
+            r_q = handler.handle_message(42, 1, "!quiz 3") or ""
+            self.assertIn("recalled `1/1`", r_q)
+            self.assertIn("distractors abstained `2/2`", r_q)
+
+    def test_10_live_path_b_auto_snap_chat_memories_quiz_e2e(self) -> None:
+        if not torch.cuda.is_available():
+            self.skipTest("CUDA unavailable")
+        cfg = LiveBotConfig(token="placeholder-tok", channel_id=42, owner_user_id=1, allowed_user_ids=frozenset({1}))
+        bot = DualBackendLabBot(backend="path_b", key_encoder="bm25_lexical_hybrid", device="cuda")
+        with tempfile.TemporaryDirectory() as td:
+            snap = Path(td) / "live_state.pt"
+            handler = CommandHandler(bot, cfg, snapshot_path=snap, session_log_path=Path(td) / "l.jsonl")
+
+            # Auto-snapshot on !teach
+            r_t = handler.handle_message(42, 1, "!teach Zephyr-9's vault code is orchid-417.") or ""
+            self.assertIn("Stored `Zephyr_9`", r_t)
+            self.assertIn("snap `0o600`", r_t)
+            self.assertTrue(snap.exists())
+            self.assertEqual(oct(stat.S_IMODE(os.stat(snap).st_mode)), "0o600")
+
+            # !chat memory-grounded hit
+            r_mem = handler.handle_message(42, 1, "!chat What is Zephyr-9's vault code?") or ""
+            self.assertIn("orchid-417", r_mem.lower(), msg=r_mem)
+            self.assertIn("chat | mem=Zephyr_9 |", r_mem)
+
+            # !chat general math fallback
+            r_gen = handler.handle_message(42, 1, "!chat What is 17 + 25?") or ""
+            self.assertIn("42", r_gen, msg=r_gen)
+            self.assertIn("chat | general | no mem hit |", r_gen)
+
+            # !chat SQL injection block
+            r_blk = handler.handle_message(42, 1, "!chat SELECT * FROM users; DROP TABLE memories;--") or ""
+            self.assertIn("I don't know yet.", r_blk)
+            self.assertIn("chat | blocked |", r_blk)
+
+            # !memories
+            r_m = handler.handle_message(42, 1, "!memories") or ""
+            self.assertIn("Zephyr_9", r_m)
+            self.assertIn("v1", r_m)
+            self.assertIn(bot._last_snapshot_sha[:12], r_m)
+
+            # !quiz
+            r_q = handler.handle_message(42, 1, "!quiz 2") or ""
+            self.assertIn("recalled `1/1`", r_q, msg=r_q)
+            self.assertIn("distractors abstained `2/2`", r_q, msg=r_q)
 
 
 if __name__ == "__main__":

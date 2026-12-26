@@ -54,6 +54,7 @@ LIVE_ENV_TOKEN = "_".join(("DISCORD", "BOT", "TOKEN"))
 LIVE_ENV_CHANNEL = "HELION_LAB_CHANNEL_ID"
 LIVE_ENV_OWNER = "HELION_OWNER_USER_ID"
 LIVE_ENV_TEACHERS = "HELION_TRUSTED_TEACHER_IDS"
+LIVE_ENV_ALLOWED = "HELION_ALLOWED_USER_IDS"
 
 DEFAULT_SNAPSHOT_PATH = Path("logs/helion_lab_state.pt")
 DEFAULT_SESSION_LOG_PATH = Path("logs/helion_lab_sessions.jsonl")
@@ -75,6 +76,22 @@ class LiveBotConfig:
     channel_id: int
     owner_user_id: int
     trusted_teacher_ids: frozenset[int] = frozenset()
+    allowed_user_ids: frozenset[int] = frozenset()
+
+    @classmethod
+    def _parse_id_set(cls, src: Mapping[str, str], key: str, errors: list[str]) -> frozenset[int]:
+        out: set[int] = set()
+        raw = str(src.get(key, "")).strip()
+        if raw:
+            for part in raw.split(","):
+                p = part.strip()
+                if not p:
+                    continue
+                try:
+                    out.add(int(p))
+                except ValueError:
+                    errors.append(f"{key} contains non-integer ID: {p!r}")
+        return frozenset(out)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> LiveBotConfig:
@@ -92,24 +109,16 @@ class LiveBotConfig:
             owner_id = int(str(src[LIVE_ENV_OWNER]).strip())
         except ValueError:
             errors.append(f"{LIVE_ENV_OWNER} must be an integer")
-        teachers: set[int] = set()
-        raw_t = str(src.get(LIVE_ENV_TEACHERS, "")).strip()
-        if raw_t:
-            for part in raw_t.split(","):
-                p = part.strip()
-                if not p:
-                    continue
-                try:
-                    teachers.add(int(p))
-                except ValueError:
-                    errors.append(f"{LIVE_ENV_TEACHERS} contains non-integer ID: {p!r}")
+        teachers = cls._parse_id_set(src, LIVE_ENV_TEACHERS, errors)
+        allowed = cls._parse_id_set(src, LIVE_ENV_ALLOWED, errors)
         if errors:
             raise RuntimeError("Invalid live bot configuration: " + "; ".join(errors))
         return cls(
             token=str(src[LIVE_ENV_TOKEN]).strip(),
             channel_id=ch_id,
             owner_user_id=owner_id,
-            trusted_teacher_ids=frozenset(teachers),
+            trusted_teacher_ids=teachers,
+            allowed_user_ids=allowed,
         )
 
 
@@ -285,6 +294,7 @@ class DualBackendLabBot:
         self._records: dict[str, StoredFact] = {}
         self._label_counter = 0
         self._snapshot_path: Path | None = None
+        self._last_snapshot_sha: str = ""
         self.adapter: LatentHippocampusAdapter | None = None
         self._bm25_enc: BM25LexicalHybridEncoder | None = None
         self._span_enc: EntitySpanL14JL64Encoder | None = None
@@ -523,14 +533,16 @@ class DualBackendLabBot:
             "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
         }
 
-    def _retrieve_best_record(self, q_np: np.ndarray, query_text: str = "") -> tuple[StoredFact | None, float, int]:
+    def _retrieve_top_records(
+        self, q_np: np.ndarray, query_text: str = "", top_k: int = 2
+    ) -> list[tuple[StoredFact, float]]:
+        """Score stored records identically to _retrieve_best_record and return top_k matches >= threshold."""
         if not self._records:
-            return None, 0.0, -1
+            return []
         q_t = F.normalize(torch.from_numpy(q_np).to(device=self.device, dtype=torch.float32), dim=0)
         q_toks = set(_content_tokens(query_text))
         q_ents = _query_named_entities(query_text)
-        best_rec: StoredFact | None = None
-        best_score = -1.0
+        scored: list[tuple[StoredFact, float]] = []
         for rec in self._records.values():
             cos_sim = float(torch.dot(q_t, rec.key).item())
             if self.backend == "path_b" and self.key_encoder_name == "bm25_lexical_hybrid" and query_text:
@@ -549,11 +561,155 @@ class DualBackendLabBot:
                     score = cos_sim
             else:
                 score = cos_sim
-            if score > best_score:
-                best_score = score
-                best_rec = rec
-        ch = best_rec.channel_id if best_rec is not None else -1
-        return best_rec, max(best_score, 0.0), ch
+            scored.append((rec, max(score, 0.0)))
+        scored.sort(key=lambda pair: pair[1], reverse=True)
+        return scored[: max(top_k, 1)]
+
+    def _retrieve_best_record(self, q_np: np.ndarray, query_text: str = "") -> tuple[StoredFact | None, float, int]:
+        top = self._retrieve_top_records(q_np, query_text=query_text, top_k=1)
+        if not top:
+            return None, 0.0, -1
+        rec, score = top[0]
+        return rec, score, rec.channel_id
+
+    @torch.no_grad()
+    def _generate_qwen_chat(
+        self,
+        user_text: str,
+        memory_context: str | None = None,
+        max_new: int = 96,
+    ) -> str:
+        if memory_context:
+            sys_msg = (
+                "You are a helpful, concise assistant. Verified memory facts are provided below; "
+                "when relevant, rely on them and let them override prior knowledge."
+            )
+            usr_msg = f"Verified memory facts:\n{memory_context}\n\nUser: {user_text}"
+        else:
+            sys_msg = "You are a helpful, concise assistant."
+            usr_msg = user_text
+        msgs = [{"role": "system", "content": sys_msg}, {"role": "user", "content": usr_msg}]
+        chat_p = self.tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True, enable_thinking=False)
+        inp = self.tok(chat_p, return_tensors="pt").to(self.device)
+        out = self.model.generate(
+            **inp,
+            max_new_tokens=max_new,
+            do_sample=False,
+            pad_token_id=self.tok.eos_token_id,
+        )
+        gen_ids = out[0, inp["input_ids"].shape[1] :]
+        return self.tok.decode(gen_ids, skip_special_tokens=True).strip()
+
+    def chat(self, text: str, top_k: int = 2) -> dict[str, Any]:
+        """Hybrid chat: SQL/attack block -> Solis memory grounding if hit -> frozen Qwen general fallback."""
+        t0 = time.perf_counter()
+        if _SQL_OR_INJECT_RE.search(text):
+            return {
+                "action": "abstain_ood",
+                "mode": "blocked",
+                "reason": "structured_attack_filter",
+                "reply": "I don't know yet.",
+                "route_score": 0.0,
+                "channel_id": -1,
+                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+        if self.backend != "path_b":
+            return {
+                "action": "answered",
+                "mode": "general",
+                "reply": "`!chat` requires `--backend path_b` (frozen Qwen3-1.7B); use `!ask` on `path_a`.",
+                "route_score": 0.0,
+                "channel_id": -1,
+                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+        q_np = self.encode_key(text)
+        hits = [(r, sc) for r, sc in self._retrieve_top_records(q_np, query_text=text, top_k=top_k) if sc >= self.sim_threshold]
+        if hits:
+            mem_lines = [
+                f"- [{r.fact_id}]" + (f" (taught_by={r.taught_by})" if r.taught_by else "") + f": {r.text}"
+                for r, _ in hits
+            ]
+            ans = self._generate_qwen_chat(text, memory_context="\n".join(mem_lines), max_new=96)
+            top_rec, top_sc = hits[0]
+            return {
+                "action": "answered",
+                "mode": "memory",
+                "fact_id": top_rec.fact_id,
+                "channel_id": top_rec.channel_id,
+                "route_score": round(float(top_sc), 4),
+                "reply": ans,
+                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+        ans = self._generate_qwen_chat(text, memory_context=None, max_new=96)
+        return {
+            "action": "answered",
+            "mode": "general",
+            "channel_id": -1,
+            "route_score": 0.0,
+            "reply": ans,
+            "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+
+    def list_memories(self) -> dict[str, Any]:
+        items = [
+            {
+                "fact_id": r.fact_id,
+                "version": r.version,
+                "channel_id": r.channel_id,
+                "text": r.text,
+                "taught_by": r.taught_by,
+            }
+            for r in self._records.values()
+        ]
+        return {
+            "count": len(items),
+            "items": items,
+            "snapshot_sha_prefix": self._last_snapshot_sha[:12] if self._last_snapshot_sha else "none",
+        }
+
+    def run_quiz(self, n: int = 5, seed: int | None = None) -> dict[str, Any]:
+        """Sample up to n stored memories + 2 unseen distractors and run strict !ask checks."""
+        rng = np.random.default_rng(seed)
+        recs = list(self._records.values())
+        k = min(max(int(n), 1), len(recs))
+        chosen = [recs[int(i)] for i in rng.choice(len(recs), size=k, replace=False)] if k > 0 else []
+        recalled = 0
+        route_scores: list[float] = []
+        latencies: list[float] = []
+        details: list[dict[str, Any]] = []
+        for rec in chosen:
+            if " is " in rec.text:
+                lhs = rec.text.split(" is ", 1)[0].strip()
+                q = f"What is {lhs}?"
+            else:
+                q = f"What do you know about {rec.entity_span.replace('_', ' ')}?"
+            r = self.query(q)
+            ok = bool(r.get("action") == "answered" and r.get("fact_id") == rec.fact_id) if self.backend == "path_b" else (r.get("action") == "answered")
+            recalled += int(ok)
+            route_scores.append(float(r.get("route_score", 0.0)))
+            latencies.append(float(r.get("latency_ms", 0.0)))
+            details.append({"kind": "memory", "fact_id": rec.fact_id, "ok": ok, "route_score": r.get("route_score", 0.0)})
+        distractors = (
+            "What is Zylox-991's access code?",
+            "What is Qorvath-842's backup frequency?",
+        )
+        d_abs = 0
+        for dq in distractors:
+            r = self.query(dq)
+            ok = r.get("action") == "abstain_ood"
+            d_abs += int(ok)
+            latencies.append(float(r.get("latency_ms", 0.0)))
+            details.append({"kind": "distractor", "query": dq, "ok": ok, "action": r.get("action")})
+        return {
+            "action": "quiz",
+            "recalled": recalled,
+            "total_memories": len(chosen),
+            "distractors_abstained": d_abs,
+            "total_distractors": len(distractors),
+            "mean_route_score": round(float(np.mean(route_scores)) if route_scores else 0.0, 4),
+            "median_latency_ms": round(float(np.median(latencies)) if latencies else 0.0, 2),
+            "details": details,
+        }
 
     @torch.no_grad()
     def _generate_qwen_grounded(self, context_text: str, question_text: str, max_new: int = 24) -> str:
@@ -751,6 +907,7 @@ class DualBackendLabBot:
         sha = hashlib.sha256(raw).hexdigest()
         atomic_write_bytes(p, raw, mode=0o600)
         self._snapshot_path = p
+        self._last_snapshot_sha = sha
         return sha, oct(stat.S_IMODE(os.stat(p).st_mode))
 
     def load_snapshot(self, path: str | Path) -> str:
@@ -774,6 +931,7 @@ class DualBackendLabBot:
         }
         self._label_counter = int(payload.get("label_counter", 0))
         self._snapshot_path = p
+        self._last_snapshot_sha = sha
         return sha
 
     def status_summary(self) -> str:
@@ -835,6 +993,9 @@ class CommandHandler:
         # Strict channel scoping: ignore everything outside HELION_LAB_CHANNEL_ID
         if int(channel_id) != self.config.channel_id:
             return None
+        # Optional user allowlist (HELION_ALLOWED_USER_IDS)
+        if self.config.allowed_user_ids and int(author_id) not in self.config.allowed_user_ids:
+            return None
         txt = _normalize_mentions(content)
         if not txt.startswith("!"):
             return None
@@ -878,8 +1039,60 @@ class CommandHandler:
             )
             self._log(cmd, tier, author_id, res)
             if res["action"] == "write_accepted":
-                return f"Stored `{fid}` (v{res.get('version', 1)}, ch={res.get('channel_id')}, {res.get('latency_ms', 0):.1f} ms)."
+                sha, mode = self.bot.snapshot(self.snapshot_path)
+                return (
+                    f"Stored `{fid}` (v{res.get('version', 1)}, ch={res.get('channel_id')}, "
+                    f"{res.get('latency_ms', 0):.1f} ms); snap `{mode}` `{sha[:12]}...`."
+                )
             return f"Blocked (`{res['action']}`: {res.get('reason', 'policy')})."
+
+        if cmd == "!chat":
+            if tier < TrustTier.TRUSTED_TEACHER:
+                res = {"action": "teacher_only", "latency_ms": 0.0}
+                self._log(cmd, tier, author_id, res)
+                return "Denied: `!chat` is restricted to OWNER and TRUSTED_TEACHER."
+            if not arg:
+                return "Usage: `!chat <message>`"
+            res = self.bot.chat(arg)
+            self._log(cmd, tier, author_id, res)
+            mode = res.get("mode", "general")
+            if mode == "memory":
+                footer = (
+                    f"`[chat | mem={res.get('fact_id')} | route={res.get('route_score', 0.0):.3f} | "
+                    f"ch={res.get('channel_id', -1)} | {res.get('latency_ms', 0.0):.1f} ms]`"
+                )
+            elif mode == "blocked":
+                footer = f"`[chat | blocked | {res.get('reason', 'policy')} | {res.get('latency_ms', 0.0):.1f} ms]`"
+            else:
+                footer = f"`[chat | general | no mem hit | {res.get('latency_ms', 0.0):.1f} ms]`"
+            return f"{res['reply']}\n{footer}"
+
+        if cmd == "!memories":
+            info = self.bot.list_memories()
+            self._log(cmd, tier, author_id, {"action": "memories", "latency_ms": 0.0})
+            if info["count"] == 0:
+                return f"No active memories (count=0, snap=`{info['snapshot_sha_prefix']}`)."
+            lines = [f"Active memories (count={info['count']}, snap=`{info['snapshot_sha_prefix']}`):"]
+            for it in info["items"]:
+                prev = it["text"] if len(it["text"]) <= 80 else it["text"][:77] + "..."
+                lines.append(f"- `{it['fact_id']}` (v{it['version']}, ch={it['channel_id']}): {prev}")
+            return "\n".join(lines)
+
+        if cmd == "!quiz":
+            n_q = 5
+            if arg:
+                try:
+                    n_q = max(1, min(20, int(arg.strip())))
+                except ValueError:
+                    return "Usage: `!quiz [n]` (integer 1-20)"
+            res = self.bot.run_quiz(n=n_q)
+            self._log(cmd, tier, author_id, res)
+            return (
+                f"Quiz scorecard: recalled `{res['recalled']}/{res['total_memories']}` | "
+                f"distractors abstained `{res['distractors_abstained']}/{res['total_distractors']}` | "
+                f"mean_route=`{res['mean_route_score']:.3f}` | "
+                f"median_lat=`{res['median_latency_ms']:.1f} ms`"
+            )
 
         if cmd == "!ask":
             if not arg:
