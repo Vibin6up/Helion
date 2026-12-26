@@ -29,6 +29,7 @@ from helion.novus_rsi import (
     GATE_HELDOUT_DISTRACTORS,
     TRAIN_CONE_ANCHORS,
     TrainableNeuralKeyProjector,
+    calibrate_cone_threshold,
     discover_latest_generation,
     evaluate_shadow_gate,
     load_correction_log,
@@ -46,6 +47,12 @@ class _MockRSIBot:
         self._records: dict[str, Any] = {}
         self.corrections: list[dict[str, str]] = []
         self.should_rollback = False
+        self.next_abstain = False
+
+    def query(self, text: str) -> dict[str, Any]:
+        if self.next_abstain:
+            return {"action": "abstain_ood", "reply": "I don't know yet.", "route_score": 0.12, "channel_id": -1, "latency_ms": 5.0}
+        return {"action": "answered", "fact_id": "Helion_GPU", "reply": "275 watts.", "route_score": 0.742, "channel_id": 0, "latency_ms": 95.1}
 
     def record_correction(self, q: str, a: str, speaker: str = "") -> dict[str, Any]:
         self.corrections.append({"q": q, "a": a, "speaker": speaker})
@@ -55,13 +62,31 @@ class _MockRSIBot:
         return f"gen=`gen_{self.current_gen}` | sha=`abc123` | promotions=`1` | rollbacks=`0`"
 
     def sleep_consolidate(self) -> dict[str, Any]:
-        diag = {"pos_cos": 0.812, "distractor_max_cos": 0.511, "thr": 0.60, "n_train": 5, "n_eval": 2, "n_dist": 12}
+        diag = {
+            "base_pos_cos": 0.41,
+            "pos_cos": 0.72,
+            "base_distractor_max_cos": 0.22,
+            "distractor_max_cos": 0.24,
+            "thr": 0.38,
+            "n_train": 5,
+            "n_eval": 2,
+            "n_dist": 12,
+        }
         if self.should_rollback:
             return {
                 "decision": "ROLLED_BACK",
                 "from_gen": self.current_gen,
                 "to_gen": self.current_gen,
-                "diagnostics": {"pos_cos": 0.31, "distractor_max_cos": 0.72, "thr": 0.60, "n_train": 5, "n_eval": 2, "n_dist": 12},
+                "diagnostics": {
+                    "base_pos_cos": 0.41,
+                    "pos_cos": 0.31,
+                    "base_distractor_max_cos": 0.22,
+                    "distractor_max_cos": 0.72,
+                    "thr": 0.38,
+                    "n_train": 5,
+                    "n_eval": 2,
+                    "n_dist": 12,
+                },
                 "baseline_metrics": {"heldout_top1": 0.50, "heldout_top3": 1.0, "distractor_abstain_rate": 0.5, "base_nll_drift": 0.0},
                 "candidate_metrics": {"heldout_top1": 0.0, "heldout_top3": 0.0, "distractor_abstain_rate": 0.5, "base_nll_drift": 0.0},
                 "fail_reasons": ["top1_regressed (0.500->0.000)"],
@@ -95,6 +120,19 @@ class TestNovusRSIPhase1(unittest.TestCase):
         disp = torch.linalg.vector_norm(y_moved - expected, dim=-1)
         self.assertLessEqual(float(disp.max().item()), proj.alpha_max + 1e-5)
         self.assertLess(float((torch.linalg.vector_norm(y_moved, dim=-1) - 1.0).abs().max().item()), 1e-6)
+        # Verify cone_mean centering gives exact centered identity at gen_0 and round-trips on save/load
+        proj_c = TrainableNeuralKeyProjector(d_key=64, d_hidden=128, alpha_max=0.95).eval()
+        mu = torch.randn(64) * 0.4
+        proj_c.set_cone_mean(mu)
+        y_c = proj_c(x)
+        expected_c = F.normalize(expected - mu, dim=-1, eps=1e-8)
+        self.assertLess(float((y_c - expected_c).abs().max().item()), 1e-6)
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "novus_gen_0.pt"
+            proj_c.save_generation(p, gen_id=0)
+            reloaded, _, _ = TrainableNeuralKeyProjector.load_generation(p, device="cpu")
+            self.assertLess(float((reloaded.cone_mean - mu).abs().max().item()), 1e-6)
+            self.assertLess(float((reloaded(x) - expected_c).abs().max().item()), 1e-6)
 
     def test_02_promotion_disjoint_paraphrases_and_cold_restart(self) -> None:
         torch.manual_seed(7)
@@ -248,19 +286,26 @@ class TestNovusRSIPhase1(unittest.TestCase):
             self.assertIn("gen_0", rg)
             self.assertIn("promotions=`1`", rg)
 
-            # !sleep OWNER-only guard + promotion & rollback diagnostic outputs
+            # !sleep OWNER-only guard + promotion & rollback gen0->cand diagnostic outputs
             self.assertIn("OWNER-only", handler.handle_message(42, 2, "!sleep") or "")
             rs = handler.handle_message(42, 1, "!sleep") or ""
             self.assertIn("PROMOTED `gen_0 -> gen_1`", rs)
-            self.assertIn("pos_cos=", rs)
-            self.assertIn("dmax=", rs)
-            self.assertIn("thr=", rs)
+            self.assertIn("pos=`0.41->0.72`", rs)
+            self.assertIn("dmax=`0.22->0.24`", rs)
+            self.assertIn("thr=`0.38`", rs)
+            self.assertIn("n=5/2/12", rs)
             handler.bot.should_rollback = True
             rb = handler.handle_message(42, 1, "!sleep") or ""
             self.assertIn("ROLLED BACK", rb)
-            self.assertIn("pos_cos=", rb)
-            self.assertIn("dmax=", rb)
-            self.assertIn("thr=", rb)
+            self.assertIn("pos=`0.41->0.31`", rb)
+            self.assertIn("dmax=`0.22->0.72`", rb)
+            self.assertIn("thr=`0.38`", rb)
+            # !ask includes hit=<fact_id> when answered and omits it when abstaining
+            ra_hit = handler.handle_message(42, 1, "!ask what's the wattage cap on the 3090?") or ""
+            self.assertIn("hit=Helion_GPU", ra_hit)
+            handler.bot.next_abstain = True
+            ra_abs = handler.handle_message(42, 1, "!ask unknown entity") or ""
+            self.assertNotIn("hit=", ra_abs)
 
     def test_05_real_qwen_l14_sleep_promotion_and_rollback(self) -> None:
         self.assertEqual(len(TRAIN_CONE_ANCHORS), 16)
@@ -280,26 +325,31 @@ class TestNovusRSIPhase1(unittest.TestCase):
                 corrections_log_path=corr_log,
                 evolution_log_path=evo_log,
             )
-            t1 = bot.teach("Novus_trusted", "Novus trusted friends are IamLegion and Vibin6up.", trust_tier=TrustTier.OWNER)
-            t2 = bot.teach("Helion_GPU", "Helion runs on an NVIDIA RTX 3090 GPU with a 275W power cap.", trust_tier=TrustTier.OWNER)
+            t0 = bot.teach("Kestrel_4", "Kestrel-4's backup frequency is 884 MHz.", trust_tier=TrustTier.OWNER)
+            t1 = bot.teach("Novus_trusted", "Novus's trusted crew is Vibin6up and IamLegion.", trust_tier=TrustTier.OWNER)
+            t2 = bot.teach("Helion_GPU", "Helion's GPU power cap is 275 watts.", trust_tier=TrustTier.OWNER)
+            self.assertEqual(t0["action"], "write_accepted")
             self.assertEqual(t1["action"], "write_accepted")
             self.assertEqual(t2["action"], "write_accepted")
+            self.assertGreaterEqual(bot.sim_threshold, 0.35)
+            self.assertLessEqual(bot.sim_threshold, 0.65)
 
             paraphrases = [
-                ("who are Novus's friends?", "Novus_trusted"),
-                ("who are Novus's buddies?", "Novus_trusted"),
-                ("who are Novus's allies?", "Novus_trusted"),
-                ("who does Novus trust?", "Novus_trusted"),
-                ("what GPU does Helion run on?", "Helion_GPU"),
-                ("what graphics card powers Helion?", "Helion_GPU"),
-                ("what is Helion's power cap?", "Helion_GPU"),
+                ("who are your friends?", "Novus_trusted"),
+                ("who are your buddies?", "Novus_trusted"),
+                ("who do you trust as allies?", "Novus_trusted"),
+                ("who is in your crew?", "Novus_trusted"),
+                ("what is the gpu limit?", "Helion_GPU"),
+                ("how many watts is the graphics card capped at?", "Helion_GPU"),
+                ("what is the power ceiling on the 3090?", "Helion_GPU"),
             ]
             for q, target_fid in paraphrases:
                 rc = bot.record_correction(q, target_fid, speaker="tester")
                 self.assertEqual(rc["target_fact_id"], target_fid)
 
-            # Save baseline gen_0 state for corrupted-label rollback check
+            # Save baseline gen_0 state (including cone_mean buffer) for corrupted-label rollback check
             assert bot.neural_projector is not None
+            self.assertGreater(float(bot.neural_projector.cone_mean.detach().abs().max().item()), 0.0)
             gen0_clone = TrainableNeuralKeyProjector(d_key=64, d_hidden=128).to(device=device)
             gen0_clone.load_state_dict({k: v.detach().clone() for k, v in bot.neural_projector.state_dict().items()})
             gen0_clone.eval()
@@ -312,31 +362,48 @@ class TestNovusRSIPhase1(unittest.TestCase):
             self.assertEqual(rep["overlap_count"], 0)
             self.assertEqual(rep["train_distractor_count"], 16)
             self.assertEqual(rep["eval_distractor_count"], 12)
-            for key in ("pos_cos", "distractor_max_cos", "thr", "n_train", "n_eval", "n_dist"):
+            for key in (
+                "base_pos_cos",
+                "pos_cos",
+                "base_distractor_max_cos",
+                "distractor_max_cos",
+                "thr",
+                "n_train",
+                "n_eval",
+                "n_dist",
+            ):
                 self.assertIn(key, rep["diagnostics"])
+            self.assertGreaterEqual(rep["diagnostics"]["thr"], 0.35)
+            self.assertLessEqual(rep["diagnostics"]["thr"], 0.65)
             self.assertGreater(
                 rep["candidate_metrics"]["heldout_top1"],
                 rep["baseline_metrics"]["heldout_top1"],
+            )
+            self.assertGreater(
+                rep["candidate_metrics"]["heldout_recall_at_thresh"],
+                rep["baseline_metrics"]["heldout_recall_at_thresh"],
             )
             self.assertGreaterEqual(rep["candidate_metrics"]["distractor_abstain_rate"], 0.90)
             self.assertEqual(rep["candidate_metrics"]["base_nll_drift"], 0.0)
             self.assertTrue((td_p / "novus_gen_1.pt").exists())
 
-            # Verify live discord_lab.py query() symmetric projection parity with evaluate_shadow_gate
-            q_live = "what is Helion's power cap?"
-            r_live = bot.query(q_live)
-            self.assertEqual(r_live["action"], "answered", msg=str(r_live))
-            self.assertEqual(r_live["fact_id"], "Helion_GPU")
-            q_base = bot._encode_base_key_tensor(q_live)
+            # Live regression query: "what's the wattage cap on the 3090?" must hit Helion_GPU (NOT Kestrel_4),
+            # answer 275, and match evaluate_shadow_gate cosine within 1e-3
+            q_watt = "what's the wattage cap on the 3090?"
+            r_watt = bot.query(q_watt)
+            self.assertEqual(r_watt["action"], "answered", msg=str(r_watt))
+            self.assertEqual(r_watt["fact_id"], "Helion_GPU", msg=str(r_watt))
+            self.assertIn("275", r_watt["reply"])
+            q_base = bot._encode_base_key_tensor(q_watt)
             mem_base = {fid: bot._base_keys[fid] for fid in bot._records}
             sg_m = evaluate_shadow_gate(
                 bot.neural_projector,
                 mem_base,
-                [(q_live, q_base, "Helion_GPU")],
+                [(q_watt, q_base, "Helion_GPU")],
                 [],
                 sim_threshold=bot.sim_threshold,
             )
-            self.assertAlmostEqual(float(r_live["route_score"]), float(sg_m["mean_pos_cos"]), delta=1e-3)
+            self.assertAlmostEqual(float(r_watt["route_score"]), float(sg_m["mean_pos_cos"]), delta=1e-3)
 
             # Unseen natural-language distractor must abstain in live query()
             r_dist = bot.query(GATE_HELDOUT_DISTRACTORS[0])
@@ -348,10 +415,7 @@ class TestNovusRSIPhase1(unittest.TestCase):
             pairs = [(q, bot._encode_base_key_tensor(q), fid) for q, fid in paraphrases]
             tr_p, ev_p, ov = split_disjoint_pairs(pairs, eval_frac=0.35, seed=42)
             self.assertEqual(ov, 0)
-            tr_corrupt = [
-                (q, v, "Helion_GPU" if fid == "Novus_trusted" else "Novus_trusted")
-                for q, v, fid in tr_p
-            ]
+            tr_corrupt = [(q, v, "Kestrel_4") for q, v, _ in tr_p]
             tr_dist = [bot._encode_base_key_tensor(q) for q in TRAIN_CONE_ANCHORS]
             ev_dist = [bot._encode_base_key_tensor(q) for q in GATE_HELDOUT_DISTRACTORS]
             proj_after, gid_after, rep_rb = run_sleep_consolidation(
@@ -362,7 +426,7 @@ class TestNovusRSIPhase1(unittest.TestCase):
                 eval_pairs=ev_p,
                 train_distractors=tr_dist,
                 eval_distractors=ev_dist,
-                sim_threshold=bot.sim_threshold,
+                sim_threshold=None,
                 poison_block_rate=1.0,
                 base_nll_drift=0.0,
                 seed=42,
@@ -374,7 +438,16 @@ class TestNovusRSIPhase1(unittest.TestCase):
             self.assertEqual(proj_after.state_sha256(), gen0_sha)
             self.assertFalse((rb_dir / "novus_gen_1.pt").exists())
             self.assertTrue(len(rep_rb["fail_reasons"]) >= 1)
-            for key in ("pos_cos", "distractor_max_cos", "thr", "n_train", "n_eval", "n_dist"):
+            for key in (
+                "base_pos_cos",
+                "pos_cos",
+                "base_distractor_max_cos",
+                "distractor_max_cos",
+                "thr",
+                "n_train",
+                "n_eval",
+                "n_dist",
+            ):
                 self.assertIn(key, rep_rb["diagnostics"])
 
     def test_06_anisotropic_narrow_cone_promotion_and_rollback(self) -> None:
@@ -382,8 +455,8 @@ class TestNovusRSIPhase1(unittest.TestCase):
         q_aniso, _ = torch.linalg.qr(torch.randn(64, 48, dtype=torch.float32))
         cone = q_aniso[:, 0]
         mems = {
-            "target_a": F.normalize(0.84 * cone + 0.54 * q_aniso[:, 1], dim=0),
-            "target_b": F.normalize(0.84 * cone + 0.54 * q_aniso[:, 2], dim=0),
+            "target_a": F.normalize(0.86 * cone + 0.51 * q_aniso[:, 1], dim=0),
+            "target_b": F.normalize(0.86 * cone + 0.51 * q_aniso[:, 2], dim=0),
         }
         pa_dir = q_aniso[:, 3]
         pb_dir = q_aniso[:, 4]
@@ -409,7 +482,21 @@ class TestNovusRSIPhase1(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             td_p = Path(td)
             gen0 = TrainableNeuralKeyProjector(d_key=64, d_hidden=128)
+            # Fit unsupervised cone mean strictly from the 16 train cone anchors
+            mu = torch.stack(tr_dist, dim=0).mean(dim=0)
+            gen0.set_cone_mean(mu)
+            gen0.eval()
             sha0 = gen0.state_sha256()
+
+            # Verify centering collapses unrelated distractor max cosine from ~0.74 to < 0.35
+            m_c = gen0(torch.stack(list(mems.values()), dim=0))
+            ev_c = gen0(torch.stack(ev_dist, dim=0))
+            centered_dmax = float((ev_c @ m_c.T).max().item())
+            self.assertLess(centered_dmax, 0.35)
+
+            thr = calibrate_cone_threshold(gen0, mems, tr_dist)
+            self.assertGreaterEqual(thr, 0.35)
+            self.assertLessEqual(thr, 0.65)
 
             proj1, gid1, rep = run_sleep_consolidation(
                 active_projector=gen0,
@@ -419,7 +506,7 @@ class TestNovusRSIPhase1(unittest.TestCase):
                 eval_pairs=ev_p,
                 train_distractors=tr_dist,
                 eval_distractors=ev_dist,
-                sim_threshold=0.60,
+                sim_threshold=thr,
                 poison_block_rate=1.0,
                 base_nll_drift=0.0,
                 seed=42,
@@ -429,9 +516,12 @@ class TestNovusRSIPhase1(unittest.TestCase):
             self.assertEqual(rep["decision"], "PROMOTED", msg=str(rep))
             self.assertEqual(gid1, 1)
             self.assertEqual(rep["overlap_count"], 0)
-            self.assertLess(rep["baseline_metrics"]["distractor_abstain_rate"], 0.50)
+            self.assertLess(rep["baseline_metrics"]["distractor_max_cos"], 0.35)
             self.assertGreaterEqual(rep["candidate_metrics"]["distractor_abstain_rate"], 0.90)
-            self.assertGreaterEqual(rep["candidate_metrics"]["heldout_top1"], rep["baseline_metrics"]["heldout_top1"])
+            self.assertGreater(
+                rep["candidate_metrics"]["heldout_recall_at_thresh"],
+                rep["baseline_metrics"]["heldout_recall_at_thresh"],
+            )
             self.assertEqual(rep["candidate_metrics"]["base_nll_drift"], 0.0)
             self.assertNotEqual(proj1.state_sha256(), sha0)
 
@@ -445,7 +535,7 @@ class TestNovusRSIPhase1(unittest.TestCase):
                 eval_pairs=ev_p,
                 train_distractors=tr_dist,
                 eval_distractors=ev_dist,
-                sim_threshold=0.60,
+                sim_threshold=thr,
                 poison_block_rate=1.0,
                 base_nll_drift=0.0,
                 seed=42,

@@ -54,6 +54,7 @@ from helion.novus_rsi import (
     TRAIN_CONE_ANCHORS,
     TrainableNeuralKeyProjector,
     append_correction_log,
+    calibrate_cone_threshold,
     discover_latest_generation,
     load_correction_log,
     load_evolution_log,
@@ -297,10 +298,12 @@ class DualBackendLabBot:
         self.current_gen: int = 0
         self.neural_projector: TrainableNeuralKeyProjector | None = None
         self._base_keys: dict[str, torch.Tensor] = {}
+        self._sim_threshold_override: float | None = float(sim_threshold) if sim_threshold is not None else None
+        self._train_cone_anchor_vecs: list[torch.Tensor] = []
         self.sim_threshold = (
             float(sim_threshold)
             if sim_threshold is not None
-            else (0.42 if key_encoder == "bm25_lexical_hybrid" else (0.60 if key_encoder == "neural_rsi" else 0.55))
+            else (0.42 if key_encoder == "bm25_lexical_hybrid" else (0.50 if key_encoder == "neural_rsi" else 0.55))
         )
 
         # Shared CPU immune stack
@@ -401,8 +404,28 @@ class DualBackendLabBot:
             handle.remove()
         return holder["h"][0].mean(dim=0).float()
 
+    @torch.no_grad()
+    def _raw_l14_full(self, text: str) -> torch.Tensor:
+        """Mean-pooled frozen Qwen3-1.7B L14 representation over full text (zero regex/span stripping)."""
+        holder: dict[str, torch.Tensor] = {}
+
+        def _cap(module: Any, inputs: Any, output: Any) -> Any:
+            h = output[0] if isinstance(output, tuple) else output
+            holder["h"] = h.detach()
+            return output
+
+        handle = self.model.model.layers[self.mid_layer].register_forward_hook(_cap)
+        try:
+            inp = self.tok(text, return_tensors="pt", truncation=True, max_length=64).to(self.device)
+            self.model(**inp)
+        finally:
+            handle.remove()
+        return holder["h"][0].mean(dim=0).float()
+
     def _encode_base_key_tensor(self, text: str) -> torch.Tensor:
         """Frozen leak-free base 64-d unit vector prior to TrainableNeuralKeyProjector."""
+        if self.key_encoder_name == "neural_rsi":
+            return F.normalize(self._raw_l14_full(text) @ self.jl, dim=0)
         assert self._span_enc is not None
         raw = self._raw_l14_span(text).unsqueeze(0)
         return F.normalize(self._span_enc.encode(raw)[0].detach().float(), dim=0)
@@ -479,15 +502,21 @@ class DualBackendLabBot:
                 span_raw = torch.stack([self._raw_l14_span(ln) for ln in all_lines[:48]], dim=0)
                 self._span_enc.fit_dev(span_raw)
                 if self.key_encoder_name == "neural_rsi":
+                    self._train_cone_anchor_vecs = [
+                        self._encode_base_key_tensor(q).detach().clone() for q in TRAIN_CONE_ANCHORS
+                    ]
+                    mu = torch.stack(self._train_cone_anchor_vecs, dim=0).mean(dim=0)
                     latest_gid, latest_path = discover_latest_generation(self.gen_dir)
                     if latest_path is not None:
                         proj, gid, _ = TrainableNeuralKeyProjector.load_generation(latest_path, device=self.device)
                         self.neural_projector = proj
                         self.current_gen = gid
                     else:
-                        self.neural_projector = TrainableNeuralKeyProjector(d_key=64, d_hidden=128).to(self.device)
+                        self.neural_projector = TrainableNeuralKeyProjector(d_key=64, d_hidden=128).to(device=self.device)
                         self.neural_projector.eval()
                         self.current_gen = 0
+                    if float(self.neural_projector.cone_mean.detach().abs().max().item()) == 0.0:
+                        self.neural_projector.set_cone_mean(mu)
 
     def _refresh_channel(self, ch: int) -> None:
         """Exact FP64 Woodbury solve for channel entries (b_v=0.0, verified in n037_c)."""
@@ -568,6 +597,7 @@ class DualBackendLabBot:
             taught_by=taught_by.strip(),
         )
         self._refresh_channel(ch)
+        self._recalibrate_neural_threshold()
         return {
             "action": "write_accepted",
             "fact_id": fact_id,
@@ -989,7 +1019,26 @@ class DualBackendLabBot:
         if self.backend == "path_b" and self.key_encoder_name == "neural_rsi" and self.neural_projector is not None:
             self._base_keys.clear()
             self._reproject_all_records()
+            self._recalibrate_neural_threshold()
         return sha
+
+    def _recalibrate_neural_threshold(self) -> None:
+        if (
+            self.backend == "path_b"
+            and self.key_encoder_name == "neural_rsi"
+            and self._sim_threshold_override is None
+            and self.neural_projector is not None
+            and self._records
+            and self._train_cone_anchor_vecs
+        ):
+            for fid, rec in self._records.items():
+                if fid not in self._base_keys:
+                    self._base_keys[fid] = self._encode_base_key_tensor(rec.text).detach().clone()
+            self.sim_threshold = calibrate_cone_threshold(
+                self.neural_projector,
+                self._base_keys,
+                self._train_cone_anchor_vecs,
+            )
 
     def _reproject_all_records(self) -> None:
         """Re-project all active records through the current neural_projector and refresh Solis channels."""
@@ -1073,8 +1122,15 @@ class DualBackendLabBot:
 
         assert set(TRAIN_CONE_ANCHORS).isdisjoint(set(GATE_HELDOUT_DISTRACTORS))
         tr_p, ev_p, _ = split_disjoint_pairs(pairs, eval_frac=0.35, seed=seed)
-        tr_dist = [self._encode_base_key_tensor(q) for q in TRAIN_CONE_ANCHORS]
+        if not self._train_cone_anchor_vecs:
+            self._train_cone_anchor_vecs = [self._encode_base_key_tensor(q).detach().clone() for q in TRAIN_CONE_ANCHORS]
+        tr_dist = list(self._train_cone_anchor_vecs)
         ev_dist = [self._encode_base_key_tensor(q) for q in GATE_HELDOUT_DISTRACTORS]
+        eff_thr = (
+            self._sim_threshold_override
+            if self._sim_threshold_override is not None
+            else calibrate_cone_threshold(self.neural_projector, mem_base, tr_dist)
+        )
         # Verify poison block gate on live AM-Sentry
         poison_ok = not self.sentry.screen_write(np.ones(64) / 8.0, label=7, trust_tier=TrustTier.PUBLIC, salience=9.0).allowed
         new_proj, new_gen, report = run_sleep_consolidation(
@@ -1085,7 +1141,7 @@ class DualBackendLabBot:
             eval_pairs=ev_p,
             train_distractors=tr_dist,
             eval_distractors=ev_dist,
-            sim_threshold=self.sim_threshold,
+            sim_threshold=eff_thr,
             poison_block_rate=1.0 if poison_ok else 0.0,
             base_nll_drift=0.0,
             steps=steps,
@@ -1098,6 +1154,7 @@ class DualBackendLabBot:
             self.neural_projector = new_proj
             self.current_gen = new_gen
             self._reproject_all_records()
+            self._recalibrate_neural_threshold()
         return report
 
     def status_summary(self) -> str:
@@ -1265,9 +1322,14 @@ class CommandHandler:
                 return "Usage: `!ask <question>`"
             res = self.bot.query(arg)
             self._log(cmd, tier, author_id, res)
+            hit_part = (
+                f"hit={res['fact_id']} | "
+                if res.get("action") == "answered" and res.get("fact_id")
+                else ""
+            )
             footer = (
                 f"`[{self.bot.backend} | {self.bot.key_encoder_name} | "
-                f"route={res.get('route_score', 0.0):.3f} | ch={res.get('channel_id', -1)} | "
+                f"{hit_part}route={res.get('route_score', 0.0):.3f} | ch={res.get('channel_id', -1)} | "
                 f"{res.get('latency_ms', 0.0):.1f} ms]`"
             )
             return f"{res['reply']}\n{footer}"
@@ -1297,11 +1359,17 @@ class CommandHandler:
             rep = self.bot.sleep_consolidate()
             self._log(cmd, tier, author_id, {"action": rep.get("decision", rep.get("action", "sleep")), "latency_ms": 0.0})
             diag = rep.get("diagnostics") or {}
+            bm_fb = rep.get("baseline_metrics") or {}
             cm_fb = rep.get("candidate_metrics") or {}
+            b_pos = float(diag.get("base_pos_cos", bm_fb.get("mean_pos_cos", 0.0)))
+            c_pos = float(diag.get("pos_cos", cm_fb.get("mean_pos_cos", 0.0)))
+            b_dmax = float(diag.get("base_distractor_max_cos", bm_fb.get("distractor_max_cos", 0.0)))
+            c_dmax = float(diag.get("distractor_max_cos", cm_fb.get("distractor_max_cos", 0.0)))
+            thr_v = float(diag.get("thr", rep.get("sim_threshold", 0.60)))
             diag_str = (
-                f" | pos_cos=`{float(diag.get('pos_cos', cm_fb.get('mean_pos_cos', 0.0))):.3f}`"
-                f" | dmax=`{float(diag.get('distractor_max_cos', cm_fb.get('distractor_max_cos', 0.0))):.3f}`"
-                f" | thr=`{float(diag.get('thr', rep.get('sim_threshold', 0.60))):.2f}`"
+                f" | pos=`{b_pos:.2f}->{c_pos:.2f}`"
+                f" | dmax=`{b_dmax:.2f}->{c_dmax:.2f}`"
+                f" | thr=`{thr_v:.2f}`"
                 f" | n={diag.get('n_train', rep.get('train_count', 0))}/{diag.get('n_eval', rep.get('eval_count', 0))}/{diag.get('n_dist', rep.get('eval_distractor_count', 0))}"
             )
             if rep.get("decision") == "PROMOTED":

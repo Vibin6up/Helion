@@ -132,8 +132,11 @@ def load_evolution_log(path: str | Path) -> list[dict[str, Any]]:
 class TrainableNeuralKeyProjector(nn.Module):
     """Trust-region bounded residual key projector 64 -> 128 -> 64 (bias=False, zero-init gate).
 
-    Computes normalize(x_u + alpha_max * tanh(gate) * normalize(delta)) onto S^63 so every
-    per-generation update is strictly norm-bounded while gen_0 (gate == 0.0) is exact identity.
+    Optional unsupervised cone_mean buffer centers embeddings onto the English cone interior
+    before applying the bounded residual MLP:
+      x_c = normalize(x_u - cone_mean)
+      x_out = normalize(x_c + alpha_max * tanh(gate) * normalize(delta))
+    At gen_0 (gate == 0.0), forward(x) is exact identity (x_u when cone_mean==0, else x_c).
     """
 
     def __init__(self, d_key: int = 64, d_hidden: int = 128, alpha_max: float = 0.95) -> None:
@@ -141,19 +144,29 @@ class TrainableNeuralKeyProjector(nn.Module):
         self.d_key = int(d_key)
         self.d_hidden = int(d_hidden)
         self.alpha_max = float(alpha_max)
+        self.register_buffer("cone_mean", torch.zeros(self.d_key, dtype=torch.float32))
         self.fc1 = nn.Linear(self.d_key, self.d_hidden, bias=False)
         self.fc2 = nn.Linear(self.d_hidden, self.d_key, bias=False)
         self.gate = nn.Parameter(torch.zeros(1))
         nn.init.normal_(self.fc2.weight, std=0.05)
 
+    def set_cone_mean(self, mu: Tensor) -> None:
+        """Set the unsupervised cone mean buffer (never derived from eval/user corrections)."""
+        with torch.no_grad():
+            self.cone_mean.copy_(mu.detach().float().to(device=self.cone_mean.device).reshape(self.d_key))
+
     def forward(self, x: Tensor) -> Tensor:
         x_u = F.normalize(x.float(), dim=-1)
+        if float(self.cone_mean.detach().abs().max().item()) > 0.0:
+            x_c = F.normalize(x_u - self.cone_mean.to(device=x_u.device, dtype=x_u.dtype), dim=-1, eps=1e-8)
+        else:
+            x_c = x_u
         g = torch.tanh(self.gate)
         if not self.training and float(g.detach().abs().item()) == 0.0:
-            return x_u
-        delta = self.fc2(F.gelu(self.fc1(x_u)))
+            return x_c
+        delta = self.fc2(F.gelu(self.fc1(x_c)))
         delta_u = F.normalize(delta, dim=-1, eps=1e-8)
-        return F.normalize(x_u + self.alpha_max * g * delta_u, dim=-1)
+        return F.normalize(x_c + self.alpha_max * g * delta_u, dim=-1)
 
     def state_sha256(self) -> str:
         h = hashlib.sha256()
@@ -198,9 +211,37 @@ class TrainableNeuralKeyProjector(nn.Module):
             d_hidden=int(payload["d_hidden"]),
             alpha_max=float(payload.get("alpha_max", 0.95)),
         ).to(device=device)
-        proj.load_state_dict({k: v.to(device=device) for k, v in payload["state_dict"].items()})
+        sd = {k: v.to(device=device) for k, v in payload["state_dict"].items()}
+        if "cone_mean" not in sd:
+            sd["cone_mean"] = torch.zeros(proj.d_key, device=device, dtype=torch.float32)
+        proj.load_state_dict(sd)
         proj.eval()
         return proj, int(payload["gen_id"]), dict(payload.get("meta", {}))
+
+
+@torch.no_grad()
+def calibrate_cone_threshold(
+    projector: TrainableNeuralKeyProjector,
+    mem_base_vecs: dict[str, Tensor],
+    train_anchor_vecs: Sequence[Tensor],
+    margin: float = 0.08,
+    floor: float = 0.35,
+    ceil: float = 0.65,
+) -> float:
+    """Calibrate neural_rsi retrieval threshold strictly from TRAIN_CONE_ANCHORS vs active memories.
+
+    Never touches GATE_HELDOUT_DISTRACTORS. Returns clamp(max(tr_max + margin, floor), floor, ceil).
+    """
+    if not mem_base_vecs or not train_anchor_vecs:
+        return round(float(floor), 4)
+    projector.eval()
+    dev = next(projector.parameters()).device
+    m_raw = torch.stack([v.to(device=dev, dtype=torch.float32) for v in mem_base_vecs.values()], dim=0)
+    a_raw = torch.stack([v.to(device=dev, dtype=torch.float32) for v in train_anchor_vecs], dim=0)
+    m_proj = projector(m_raw)
+    a_proj = projector(a_raw)
+    tr_max = float((a_proj @ m_proj.T).max().item())
+    return round(float(min(ceil, max(floor, max(tr_max + margin, floor)))), 4)
 
 
 def discover_latest_generation(gen_dir: str | Path) -> tuple[int, Path | None]:
@@ -402,7 +443,7 @@ def run_sleep_consolidation(
     eval_pairs: Sequence[tuple[str, Tensor, str]],
     train_distractors: Sequence[Tensor] = (),
     eval_distractors: Sequence[Tensor] = (),
-    sim_threshold: float = 0.60,
+    sim_threshold: float | None = None,
     poison_block_rate: float = 1.0,
     base_nll_drift: float = 0.0,
     steps: int | None = None,
@@ -431,6 +472,16 @@ def run_sleep_consolidation(
     if overlap > 0:
         raise ValueError(f"Sleep split leakage: {overlap} query overlap between train and held-out eval")
 
+    eff_thr = (
+        float(sim_threshold)
+        if sim_threshold is not None
+        else (
+            calibrate_cone_threshold(active_projector, mem_base_vecs, train_distractors)
+            if train_distractors
+            else 0.60
+        )
+    )
+
     dev = next(active_projector.parameters()).device
     active_sha = active_projector.state_sha256()
     base_metrics = evaluate_shadow_gate(
@@ -438,7 +489,7 @@ def run_sleep_consolidation(
         mem_base_vecs,
         eval_pairs,
         eval_distractors,
-        sim_threshold=sim_threshold,
+        sim_threshold=eff_thr,
         poison_block_rate=poison_block_rate,
         base_nll_drift=base_nll_drift,
     )
@@ -476,7 +527,9 @@ def run_sleep_consolidation(
             ]
         )
         sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(eff_steps, 1), eta_min=lr * 0.1)
-        repel_margin = sim_threshold - 0.25
+        repel_margin = max(0.10, eff_thr - 0.15)
+        pos_target = min(0.85, eff_thr + 0.25)
+        neg_margin = max(0.15, eff_thr - 0.15)
         ckpt_steps = sorted({s for s in eval_steps if 1 <= s <= eff_steps} | {eff_steps})
         best_state: dict[str, Tensor] | None = None
         best_score = -1e9
@@ -489,10 +542,10 @@ def run_sleep_consolidation(
             logits = (q_proj @ m_proj.T) / temperature
             loss = F.cross_entropy(logits, targets)
             pos_cos = (q_proj * m_proj[targets]).sum(dim=-1)
-            loss = loss + 0.8 * F.relu(0.82 - pos_cos).mean()
+            loss = loss + 0.8 * F.relu(pos_target - pos_cos).mean()
             if mask_neg.any():
                 neg_q = (q_proj @ m_proj.T)[mask_neg]
-                loss = loss + 0.8 * F.relu(neg_q - 0.35).mean()
+                loss = loss + 0.8 * F.relu(neg_q - neg_margin).mean()
             # Strong memory-key stability: P_cand(m_j) ≈ P_base(m_j)
             loss = loss + memory_stability_weight * F.mse_loss(m_proj, m_base)
             # Light isotropic background stabilizer
@@ -523,7 +576,7 @@ def run_sleep_consolidation(
                         mem_base_vecs,
                         valid_train_pairs,
                         train_distractors,
-                        sim_threshold=sim_threshold,
+                        sim_threshold=eff_thr,
                         poison_block_rate=poison_block_rate,
                         base_nll_drift=base_nll_drift,
                     )
@@ -549,15 +602,17 @@ def run_sleep_consolidation(
         mem_base_vecs,
         eval_pairs,
         eval_distractors,
-        sim_threshold=sim_threshold,
+        sim_threshold=eff_thr,
         poison_block_rate=poison_block_rate,
         base_nll_drift=base_nll_drift,
     )
 
     diagnostics: dict[str, Any] = {
+        "base_pos_cos": base_metrics["mean_pos_cos"],
         "pos_cos": cand_metrics["mean_pos_cos"],
+        "base_distractor_max_cos": base_metrics["distractor_max_cos"],
         "distractor_max_cos": cand_metrics["distractor_max_cos"],
-        "thr": round(float(sim_threshold), 4),
+        "thr": round(float(eff_thr), 4),
         "n_train": len(valid_train),
         "n_eval": len(eval_pairs),
         "n_dist": len(eval_distractors),
@@ -582,7 +637,7 @@ def run_sleep_consolidation(
                 "baseline_metrics": base_metrics,
                 "candidate_metrics": cand_metrics,
                 "diagnostics": diagnostics,
-                "sim_threshold": round(float(sim_threshold), 4),
+                "sim_threshold": round(float(eff_thr), 4),
                 "train_count": len(valid_train),
                 "eval_count": len(eval_pairs),
                 "train_distractor_count": len(train_distractors),
@@ -603,7 +658,7 @@ def run_sleep_consolidation(
         "candidate_sha256": cand_sha,
         "saved_path": saved_path,
         "saved_mode": saved_mode,
-        "sim_threshold": round(float(sim_threshold), 4),
+        "sim_threshold": round(float(eff_thr), 4),
         "diagnostics": diagnostics,
         "train_count": len(valid_train),
         "eval_count": len(eval_pairs),
