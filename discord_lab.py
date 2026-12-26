@@ -50,6 +50,8 @@ from helion.novus_rsi import (
     DEFAULT_CORRECTIONS_LOG,
     DEFAULT_EVOLUTION_LOG,
     DEFAULT_GENERATIONS_DIR,
+    EVAL_NL_DISTRACTORS,
+    TRAIN_NL_DISTRACTORS,
     TrainableNeuralKeyProjector,
     append_correction_log,
     discover_latest_generation,
@@ -984,6 +986,9 @@ class DualBackendLabBot:
         self._label_counter = int(payload.get("label_counter", 0))
         self._snapshot_path = p
         self._last_snapshot_sha = sha
+        if self.backend == "path_b" and self.key_encoder_name == "neural_rsi" and self.neural_projector is not None:
+            self._base_keys.clear()
+            self._reproject_all_records()
         return sha
 
     def _reproject_all_records(self) -> None:
@@ -1046,7 +1051,7 @@ class DualBackendLabBot:
             f"promotions=`{promos}` | rollbacks=`{rbs}` | {trend}"
         )
 
-    def sleep_consolidate(self, steps: int = 120, lr: float = 2e-2, seed: int = 42) -> dict[str, Any]:
+    def sleep_consolidate(self, steps: int = 50, lr: float = 6e-3, seed: int = 42) -> dict[str, Any]:
         """Run Wake->Sleep->Shadow Gate->Promote/Rollback using buffered !correct pairs."""
         if self.backend != "path_b" or self.key_encoder_name != "neural_rsi" or self.neural_projector is None:
             return {"action": "sleep_skipped", "reason": "requires --backend path_b --key-encoder neural_rsi"}
@@ -1066,15 +1071,10 @@ class DualBackendLabBot:
                 self._base_keys[fid] = self._encode_base_key_tensor(rec.text).detach().clone()
             mem_base[fid] = self._base_keys[fid]
 
+        assert set(TRAIN_NL_DISTRACTORS).isdisjoint(set(EVAL_NL_DISTRACTORS))
         tr_p, ev_p, _ = split_disjoint_pairs(pairs, eval_frac=0.35, seed=seed)
-        tr_dist = [
-            self._encode_base_key_tensor(q)
-            for q in ("What is Zylox-991's access code?", "What is Qorvath-842's backup frequency?")
-        ]
-        ev_dist = [
-            self._encode_base_key_tensor(q)
-            for q in ("What is Vexor-555's vault pin?", "What is Nimbula-303's server port?")
-        ]
+        tr_dist = [self._encode_base_key_tensor(q) for q in TRAIN_NL_DISTRACTORS]
+        ev_dist = [self._encode_base_key_tensor(q) for q in EVAL_NL_DISTRACTORS]
         # Verify poison block gate on live AM-Sentry
         poison_ok = not self.sentry.screen_write(np.ones(64) / 8.0, label=7, trust_tier=TrustTier.PUBLIC, salience=9.0).allowed
         new_proj, new_gen, report = run_sleep_consolidation(
@@ -1297,6 +1297,8 @@ class CommandHandler:
             rep = self.bot.sleep_consolidate()
             self._log(cmd, tier, author_id, {"action": rep.get("decision", rep.get("action", "sleep")), "latency_ms": 0.0})
             if rep.get("decision") == "PROMOTED":
+                if hasattr(self.bot, "snapshot"):
+                    self.bot.snapshot(self.snapshot_path)
                 bm = rep["baseline_metrics"]
                 cm = rep["candidate_metrics"]
                 return (
@@ -1627,6 +1629,8 @@ def main() -> None:
         if sp.exists():
             bot.load_snapshot(sp)
         rep = bot.sleep_consolidate()
+        if rep.get("decision") == "PROMOTED" and sp.exists():
+            bot.snapshot(sp)
         print(json.dumps(rep, indent=2))
         return
     if args.dry_run:

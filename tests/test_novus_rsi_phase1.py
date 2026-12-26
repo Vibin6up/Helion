@@ -23,10 +23,14 @@ from typing import Any
 import torch
 import torch.nn.functional as F
 
-from discord_lab import CommandHandler, LiveBotConfig
+from discord_lab import CommandHandler, DualBackendLabBot, LiveBotConfig
+from helion.control_plane import TrustTier
 from helion.novus_rsi import (
+    EVAL_NL_DISTRACTORS,
+    TRAIN_NL_DISTRACTORS,
     TrainableNeuralKeyProjector,
     discover_latest_generation,
+    evaluate_shadow_gate,
     load_correction_log,
     load_evolution_log,
     run_sleep_consolidation,
@@ -228,6 +232,117 @@ class TestNovusRSIPhase1(unittest.TestCase):
             self.assertIn("OWNER-only", handler.handle_message(42, 2, "!sleep") or "")
             rs = handler.handle_message(42, 1, "!sleep") or ""
             self.assertIn("PROMOTED `gen_0 -> gen_1`", rs)
+
+    def test_05_real_qwen_l14_sleep_promotion_and_rollback(self) -> None:
+        self.assertEqual(len(TRAIN_NL_DISTRACTORS), 10)
+        self.assertEqual(len(EVAL_NL_DISTRACTORS), 10)
+        self.assertTrue(set(TRAIN_NL_DISTRACTORS).isdisjoint(set(EVAL_NL_DISTRACTORS)))
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            corr_log = td_p / "corrections.jsonl"
+            evo_log = td_p / "evolution.jsonl"
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+            bot = DualBackendLabBot(
+                backend="path_b",
+                key_encoder="neural_rsi",
+                device=device,
+                gen_dir=td_p,
+                corrections_log_path=corr_log,
+                evolution_log_path=evo_log,
+            )
+            t1 = bot.teach("Novus_trusted", "Novus trusted friends are IamLegion and Vibin6up.", trust_tier=TrustTier.OWNER)
+            t2 = bot.teach("Helion_GPU", "Helion runs on an NVIDIA RTX 3090 GPU with a 275W power cap.", trust_tier=TrustTier.OWNER)
+            self.assertEqual(t1["action"], "write_accepted")
+            self.assertEqual(t2["action"], "write_accepted")
+
+            paraphrases = [
+                ("who are Novus's friends?", "Novus_trusted"),
+                ("who are Novus's buddies?", "Novus_trusted"),
+                ("who are Novus's allies?", "Novus_trusted"),
+                ("who does Novus trust?", "Novus_trusted"),
+                ("what GPU does Helion run on?", "Helion_GPU"),
+                ("what graphics card powers Helion?", "Helion_GPU"),
+                ("what is Helion's power cap?", "Helion_GPU"),
+            ]
+            for q, target_fid in paraphrases:
+                rc = bot.record_correction(q, target_fid, speaker="tester")
+                self.assertEqual(rc["target_fact_id"], target_fid)
+
+            # Save baseline gen_0 state for corrupted-label rollback check
+            assert bot.neural_projector is not None
+            gen0_clone = TrainableNeuralKeyProjector(d_key=64, d_hidden=128).to(device=device)
+            gen0_clone.load_state_dict({k: v.detach().clone() for k, v in bot.neural_projector.state_dict().items()})
+            gen0_clone.eval()
+            gen0_sha = gen0_clone.state_sha256()
+
+            rep = bot.sleep_consolidate()
+            self.assertEqual(rep["decision"], "PROMOTED", msg=str(rep))
+            self.assertEqual(rep["from_gen"], 0)
+            self.assertEqual(rep["to_gen"], 1)
+            self.assertEqual(rep["overlap_count"], 0)
+            self.assertEqual(rep["train_distractor_count"], 10)
+            self.assertEqual(rep["eval_distractor_count"], 10)
+            self.assertGreater(
+                rep["candidate_metrics"]["heldout_top1"],
+                rep["baseline_metrics"]["heldout_top1"],
+            )
+            self.assertGreaterEqual(rep["candidate_metrics"]["distractor_abstain_rate"], 0.90)
+            self.assertEqual(rep["candidate_metrics"]["base_nll_drift"], 0.0)
+            self.assertTrue((td_p / "novus_gen_1.pt").exists())
+
+            # Verify live discord_lab.py query() symmetric projection parity with evaluate_shadow_gate
+            q_live = "what is Helion's power cap?"
+            r_live = bot.query(q_live)
+            self.assertEqual(r_live["action"], "answered", msg=str(r_live))
+            self.assertEqual(r_live["fact_id"], "Helion_GPU")
+            q_base = bot._encode_base_key_tensor(q_live)
+            mem_base = {fid: bot._base_keys[fid] for fid in bot._records}
+            sg_m = evaluate_shadow_gate(
+                bot.neural_projector,
+                mem_base,
+                [(q_live, q_base, "Helion_GPU")],
+                [],
+                sim_threshold=bot.sim_threshold,
+            )
+            self.assertAlmostEqual(float(r_live["route_score"]), float(sg_m["mean_pos_cos"]), delta=1e-3)
+
+            # Unseen natural-language distractor must abstain in live query()
+            r_dist = bot.query(EVAL_NL_DISTRACTORS[0])
+            self.assertEqual(r_dist["action"], "abstain_ood", msg=str(r_dist))
+
+            # Corrupted-label auto-rollback on real frozen Qwen3-1.7B L14 embeddings
+            rb_dir = td_p / "rb"
+            rb_dir.mkdir(parents=True, exist_ok=True)
+            pairs = [(q, bot._encode_base_key_tensor(q), fid) for q, fid in paraphrases]
+            tr_p, ev_p, ov = split_disjoint_pairs(pairs, eval_frac=0.35, seed=42)
+            self.assertEqual(ov, 0)
+            tr_corrupt = [
+                (q, v, "Helion_GPU" if fid == "Novus_trusted" else "Novus_trusted")
+                for q, v, fid in tr_p
+            ]
+            tr_dist = [bot._encode_base_key_tensor(q) for q in TRAIN_NL_DISTRACTORS]
+            ev_dist = [bot._encode_base_key_tensor(q) for q in EVAL_NL_DISTRACTORS]
+            proj_after, gid_after, rep_rb = run_sleep_consolidation(
+                active_projector=gen0_clone,
+                current_gen=0,
+                mem_base_vecs=mem_base,
+                train_pairs=tr_corrupt,
+                eval_pairs=ev_p,
+                train_distractors=tr_dist,
+                eval_distractors=ev_dist,
+                sim_threshold=bot.sim_threshold,
+                poison_block_rate=1.0,
+                base_nll_drift=0.0,
+                seed=42,
+                gen_dir=rb_dir,
+                evolution_log_path=rb_dir / "evo_rb.jsonl",
+            )
+            self.assertEqual(rep_rb["decision"], "ROLLED_BACK", msg=str(rep_rb))
+            self.assertEqual(gid_after, 0)
+            self.assertEqual(proj_after.state_sha256(), gen0_sha)
+            self.assertFalse((rb_dir / "novus_gen_1.pt").exists())
+            self.assertTrue(len(rep_rb["fail_reasons"]) >= 1)
 
 
 if __name__ == "__main__":
