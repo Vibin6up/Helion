@@ -56,10 +56,17 @@ from helion.novus_rsi import (
     append_correction_log,
     calibrate_cone_threshold,
     discover_latest_generation,
+    format_generation_lineage,
     load_correction_log,
     load_evolution_log,
     run_sleep_consolidation,
     split_disjoint_pairs,
+)
+from helion.novus_rsi_phase2 import (
+    DEFAULT_PRACTICE_BUFFER,
+    evolution_file_lock,
+    run_autonomous_evolution,
+    run_practice_round,
 )
 from helion.qwen_sidecar import LatentHippocampusAdapter, load_cached_qwen, make_jl_proj
 from helion.solis_bank import SolisAutoMitosisBank
@@ -281,6 +288,7 @@ class DualBackendLabBot:
         gen_dir: str | Path = DEFAULT_GENERATIONS_DIR,
         corrections_log_path: str | Path = DEFAULT_CORRECTIONS_LOG,
         evolution_log_path: str | Path = DEFAULT_EVOLUTION_LOG,
+        practice_buffer_path: str | Path = DEFAULT_PRACTICE_BUFFER,
     ) -> None:
         if backend not in ("path_a", "path_b"):
             raise ValueError(f"Unknown backend: {backend!r}")
@@ -295,6 +303,7 @@ class DualBackendLabBot:
         self.gen_dir = Path(gen_dir)
         self.corrections_log_path = Path(corrections_log_path)
         self.evolution_log_path = Path(evolution_log_path)
+        self.practice_buffer_path = Path(practice_buffer_path)
         self.current_gen: int = 0
         self.neural_projector: TrainableNeuralKeyProjector | None = None
         self._base_keys: dict[str, torch.Tensor] = {}
@@ -786,7 +795,7 @@ class DualBackendLabBot:
         }
 
     @torch.no_grad()
-    def _generate_qwen_grounded(self, context_text: str, question_text: str, max_new: int = 24) -> str:
+    def _generate_qwen_grounded(self, context_text: str, question_text: str, max_new: int = 48) -> str:
         msgs = [
             {
                 "role": "system",
@@ -910,7 +919,7 @@ class DualBackendLabBot:
                 ("- " + (f"[taught_by={r.taught_by}] " if r.taught_by else "") + r.text)
                 for r, _ in top_hits
             )
-        ans = self._generate_qwen_grounded(ctx_txt, text, max_new=24)
+        ans = self._generate_qwen_grounded(ctx_txt, text, max_new=48)
         return {
             "action": "answered",
             "fact_id": rec.fact_id,
@@ -1133,29 +1142,59 @@ class DualBackendLabBot:
         )
         # Verify poison block gate on live AM-Sentry
         poison_ok = not self.sentry.screen_write(np.ones(64) / 8.0, label=7, trust_tier=TrustTier.PUBLIC, salience=9.0).allowed
-        new_proj, new_gen, report = run_sleep_consolidation(
-            active_projector=self.neural_projector,
-            current_gen=self.current_gen,
-            mem_base_vecs=mem_base,
-            train_pairs=tr_p,
-            eval_pairs=ev_p,
-            train_distractors=tr_dist,
-            eval_distractors=ev_dist,
-            sim_threshold=eff_thr,
-            poison_block_rate=1.0 if poison_ok else 0.0,
-            base_nll_drift=0.0,
-            steps=steps,
-            lr=lr,
-            seed=seed,
-            gen_dir=self.gen_dir,
-            evolution_log_path=self.evolution_log_path,
-        )
-        if report["decision"] == "PROMOTED":
-            self.neural_projector = new_proj
-            self.current_gen = new_gen
-            self._reproject_all_records()
-            self._recalibrate_neural_threshold()
+        with evolution_file_lock(self.gen_dir / ".novus_evolve.lock"):
+            new_proj, new_gen, report = run_sleep_consolidation(
+                active_projector=self.neural_projector,
+                current_gen=self.current_gen,
+                mem_base_vecs=mem_base,
+                train_pairs=tr_p,
+                eval_pairs=ev_p,
+                train_distractors=tr_dist,
+                eval_distractors=ev_dist,
+                sim_threshold=eff_thr,
+                poison_block_rate=1.0 if poison_ok else 0.0,
+                base_nll_drift=0.0,
+                steps=steps,
+                lr=lr,
+                seed=seed,
+                gen_dir=self.gen_dir,
+                evolution_log_path=self.evolution_log_path,
+            )
+            if report["decision"] == "PROMOTED":
+                self.neural_projector = new_proj
+                self.current_gen = new_gen
+                self._reproject_all_records()
+                self._recalibrate_neural_threshold()
         return report
+
+    def practice_round(self, n_tasks: int = 8, seed: int | None = None) -> dict[str, Any]:
+        """Run Phase 2 autonomous verifiable practice round (no projector weight updates)."""
+        return run_practice_round(
+            self,
+            n_tasks=n_tasks,
+            seed=seed,
+            practice_buffer_path=self.practice_buffer_path,
+        )
+
+    def autonomous_evolve(
+        self,
+        n_practice: int = 8,
+        n_eval: int = 8,
+        seed: int | None = None,
+    ) -> dict[str, Any]:
+        """Run Phase 2 autonomous evolution cycle through the Dual Shadow Gate."""
+        return run_autonomous_evolution(
+            self,
+            n_practice=n_practice,
+            n_eval=n_eval,
+            seed=seed,
+            practice_buffer_path=self.practice_buffer_path,
+        )
+
+    def lineage_summary(self) -> str:
+        """Format concise generation lineage from novus_evolution.jsonl."""
+        sha = self.neural_projector.state_sha256() if self.neural_projector is not None else ""
+        return format_generation_lineage(self.evolution_log_path, self.current_gen, sha)
 
     def status_summary(self) -> str:
         snap_info = f"{self._snapshot_path} ({oct(stat.S_IMODE(os.stat(self._snapshot_path).st_mode))})" if self._snapshot_path and self._snapshot_path.exists() else "none"
@@ -1351,6 +1390,66 @@ class CommandHandler:
         if cmd == "!gen":
             self._log(cmd, tier, author_id, {"action": "gen_status", "latency_ms": 0.0})
             return self.bot.gen_summary()
+
+        if cmd == "!practice":
+            if tier < TrustTier.TRUSTED_TEACHER:
+                self._log(cmd, tier, author_id, {"action": "teacher_only", "latency_ms": 0.0})
+                return "Denied: `!practice` is restricted to OWNER and TRUSTED_TEACHER."
+            n_tasks = 8
+            if arg:
+                try:
+                    n_tasks = max(1, min(24, int(arg.strip())))
+                except ValueError:
+                    return "Usage: `!practice [n]` (integer 1-24)"
+            res = self.bot.practice_round(n_tasks=n_tasks)
+            self._log(cmd, tier, author_id, res)
+            if res.get("action") == "practice_complete":
+                return (
+                    f"Practice: passed=`{res['passed']}/{res['total']}` | "
+                    f"misses_logged=`{res['misses_logged']}` | "
+                    f"buffer=`{res['buffer_total']}` | "
+                    f"elapsed=`{res['elapsed_s']:.1f}s`"
+                )
+            return f"Practice skipped: {res.get('reason', 'unknown')}"
+
+        if cmd == "!evolve":
+            if tier < TrustTier.TRUSTED_TEACHER:
+                self._log(cmd, tier, author_id, {"action": "teacher_only", "latency_ms": 0.0})
+                return "Denied: `!evolve` is restricted to OWNER and TRUSTED_TEACHER."
+            rep = self.bot.autonomous_evolve()
+            self._log(cmd, tier, author_id, {"action": rep.get("decision", rep.get("action", "evolve")), "latency_ms": 0.0})
+            if rep.get("decision") == "PROMOTED":
+                if hasattr(self.bot, "snapshot"):
+                    self.bot.snapshot(self.snapshot_path)
+                bm = rep["baseline_metrics"]
+                cm = rep["candidate_metrics"]
+                vp = rep.get("verifiable_pass_rate", {})
+                hm = rep.get("human_metrics", {})
+                hb = hm.get("base") or {}
+                hc = hm.get("cand") or {}
+                h_str = (
+                    f"{float(hb.get('heldout_top1', 0.0)):.2f}->{float(hc.get('heldout_top1', 0.0)):.2f}"
+                    if hm.get("base") is not None and hm.get("cand") is not None
+                    else "n/a"
+                )
+                return (
+                    f"PROMOTED `gen_{rep['from_gen']} -> gen_{rep['to_gen']}` | "
+                    f"ver_pass `{float(vp.get('base', 0.0)):.2f}->{float(vp.get('cand', 0.0)):.2f}` | "
+                    f"ver_top1 `{bm['heldout_top1']:.2f}->{cm['heldout_top1']:.2f}` | "
+                    f"human_top1 `{h_str}` | "
+                    f"abs `{cm['distractor_abstain_rate']:.2f}` | drift `{cm['base_nll_drift']:.2e}`"
+                )
+            if rep.get("decision") == "ROLLED_BACK":
+                reasons = "; ".join(rep.get("fail_reasons", []))
+                return f"ROLLED BACK (kept `gen_{rep['from_gen']}`): {reasons}"
+            return f"Evolve skipped: {rep.get('reason', 'unknown')}"
+
+        if cmd == "!lineage":
+            if tier < TrustTier.TRUSTED_TEACHER:
+                self._log(cmd, tier, author_id, {"action": "teacher_only", "latency_ms": 0.0})
+                return "Denied: `!lineage` is restricted to OWNER and TRUSTED_TEACHER."
+            self._log(cmd, tier, author_id, {"action": "lineage", "latency_ms": 0.0})
+            return self.bot.lineage_summary()
 
         if cmd == "!sleep":
             if tier != TrustTier.OWNER:
@@ -1652,9 +1751,12 @@ def run_live_bot(
         bot.load_snapshot(snapshot_path)
     handler = CommandHandler(bot, cfg, snapshot_path=snapshot_path, session_log_path=session_log_path)
 
+    import asyncio
+
     intents = discord.Intents.default()
     intents.message_content = True
     client = discord.Client(intents=intents)
+    rsi_lock = asyncio.Lock()
 
     @client.event
     async def on_ready() -> None:
@@ -1666,12 +1768,23 @@ def run_live_bot(
             return
         raw_content = getattr(message, "clean_content", None) or message.content
         author_name = getattr(message.author, "display_name", None) or getattr(message.author, "name", None)
-        reply = handler.handle_message(
-            message.channel.id,
-            message.author.id,
-            raw_content,
-            author_name=author_name,
-        )
+        head = raw_content.strip().split(maxsplit=1)[0].lower() if raw_content.strip() else ""
+        if head in ("!sleep", "!practice", "!evolve"):
+            async with rsi_lock:
+                reply = await asyncio.to_thread(
+                    handler.handle_message,
+                    message.channel.id,
+                    message.author.id,
+                    raw_content,
+                    author_name,
+                )
+        else:
+            reply = handler.handle_message(
+                message.channel.id,
+                message.author.id,
+                raw_content,
+                author_name=author_name,
+            )
         if reply is not None:
             await message.channel.send(reply)
 
@@ -1693,6 +1806,7 @@ def main() -> None:
     )
     parser.add_argument("--dry-run", action="store_true", help="Run full end-to-end offline 6-step verification")
     parser.add_argument("--sleep-once", action="store_true", help="Run one offline !sleep consolidation cycle and exit")
+    parser.add_argument("--evolve-once", action="store_true", help="Run one offline Phase 2 !evolve cycle and exit")
     parser.add_argument("--snapshot-dir", default=None)
     parser.add_argument("--snapshot-path", default=str(DEFAULT_SNAPSHOT_PATH))
     parser.add_argument("--session-log", default=str(DEFAULT_SESSION_LOG_PATH))
@@ -1700,6 +1814,16 @@ def main() -> None:
     args = parser.parse_args()
 
     os.environ.setdefault("CUDA_HOME", "/usr/local/cuda")
+    if args.evolve_once:
+        bot = DualBackendLabBot(backend=args.backend, key_encoder=args.key_encoder, device="cuda")
+        sp = Path(args.snapshot_path)
+        if sp.exists():
+            bot.load_snapshot(sp)
+        rep = bot.autonomous_evolve()
+        if rep.get("decision") == "PROMOTED" and sp.exists():
+            bot.snapshot(sp)
+        print(json.dumps(rep, indent=2))
+        return
     if args.sleep_once:
         bot = DualBackendLabBot(backend=args.backend, key_encoder=args.key_encoder, device="cuda")
         sp = Path(args.snapshot_path)
