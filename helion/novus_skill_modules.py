@@ -843,15 +843,21 @@ class CompiledSkillRegistry:
             if getattr(self._modules[fid], "origin", "builtin") == "synthesized"
         ]
 
-    def load_synthesized(self, path: str | Path, *, require_ood_pass: bool = True) -> list[str]:
-        """Load verified synthesized skills from JSON store, enforcing AST + OOD gates on reload."""
+    def load_synthesized(
+        self,
+        path: str | Path,
+        *,
+        require_ood_pass: bool = True,
+        require_audit_cert: bool = False,
+    ) -> list[str]:
+        """Load verified synthesized skills from JSON store, enforcing AST, OOD, and optional cert gates."""
         p = Path(path)
         if not p.exists():
             return []
         from helion.novus_skill_synth import load_synthesized_skills
 
         loaded: list[str] = []
-        for mod in load_synthesized_skills(p):
+        for mod in load_synthesized_skills(p, require_audit_cert=require_audit_cert):
             self.register(mod, require_ood_pass=require_ood_pass)
             loaded.append(mod.fact_id)
         return loaded

@@ -103,6 +103,8 @@ class TestNovusRSIPhase5(unittest.TestCase):
             synthesized_skills_path=td_p / "novus_synthesized_skills.json",
         )
         bot.load_snapshot(td_p / "helion_lab_state.pt")
+        if "skill_s2_loop" in bot._records:
+            bot.forget("skill_s2_loop")
         if "Helion_GPU" not in bot._records:
             bot.teach("Helion_GPU", "Helion's GPU wattage cap is 275 W.", trust_tier=TrustTier.OWNER)
         return bot

@@ -1,0 +1,16 @@
+# Reference-only nightly systemd user timer template (NOT auto-installed or enabled).
+# To opt in manually:
+#   cp scripts/novus-sleep.service.example ~/.config/systemd/user/novus-sleep.service
+#   cp scripts/novus-sleep.timer.example ~/.config/systemd/user/novus-sleep.timer
+#   systemctl --user daemon-reload && systemctl --user enable --now novus-sleep.timer
+
+[Unit]
+Description=Run Novus Phase 7 Wake/Sleep RSI Dry-Run Check Nightly
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+RandomizedDelaySec=5m
+
+[Install]
+WantedBy=timers.target

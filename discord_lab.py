@@ -76,7 +76,14 @@ from helion.novus_rsi_phase2 import (
     run_autonomous_evolution,
     run_practice_round,
 )
+from helion.novus_adversarial_audit import DEFAULT_LOOP_BREAKER_PATH
+from helion.novus_gap_discovery import (
+    DEFAULT_GAP_BUFFER_PATH,
+    AbstainGapTracker,
+    AutonomousCurriculumEngine,
+)
 from helion.novus_s2_loop import S2LoopVerifiableDomain
+from helion.novus_sleep_cycle import DEFAULT_SLEEP_RECEIPTS_PATH, NovusSleepCycle
 from helion.novus_salience import DEFAULT_SALIENCE_PATH, SalienceLedger
 from helion.novus_skill_modules import (
     CompiledSkillRegistry,
@@ -329,6 +336,14 @@ class DualBackendLabBot:
         self.corrections_log_path = Path(corrections_log_path)
         self.evolution_log_path = Path(evolution_log_path)
         self.practice_buffer_path = Path(practice_buffer_path)
+        if self.gen_dir != DEFAULT_GENERATIONS_DIR:
+            self.gap_buffer_path = self.gen_dir / "novus_gap_buffer.jsonl"
+            self.sleep_receipts_path = self.gen_dir / "novus_sleep_receipts.jsonl"
+            self.loop_breaker_path = self.gen_dir / "novus_loop_breaker.json"
+        else:
+            self.gap_buffer_path = DEFAULT_GAP_BUFFER_PATH
+            self.sleep_receipts_path = DEFAULT_SLEEP_RECEIPTS_PATH
+            self.loop_breaker_path = DEFAULT_LOOP_BREAKER_PATH
         eff_sal_path = (
             Path(salience_path)
             if salience_path is not None
@@ -1391,6 +1406,52 @@ class DualBackendLabBot:
         sha = self.neural_projector.state_sha256() if self.neural_projector is not None else ""
         return format_generation_lineage(self.evolution_log_path, self.current_gen, sha)
 
+    def gaps_summary(self) -> str:
+        """Read-only summary of clustered unresolved spinor gaps and frontier skill proposals."""
+        tracker = AbstainGapTracker(self.gap_buffer_path)
+        engine = AutonomousCurriculumEngine()
+        info = engine.summarize_gaps(self, tracker)
+        nxt = info["next_proposal"]
+        if nxt is not None:
+            prop_str = (
+                f"`{nxt['spec_id']}` (cluster={nxt['cluster_size']}, "
+                f"coh={nxt['coherence']:.2f}, cos={nxt['match_cosine']:.2f})"
+            )
+        else:
+            prop_str = "none"
+        return (
+            f"Gaps: unresolved=`{info['unresolved_events']}` | "
+            f"clusters=`{info['cluster_count']}` (outside_cone=`{info['outside_cone_clusters']}`) | "
+            f"unmastered=`{len(info['unmastered_specs'])}` | next_proposal={prop_str}"
+        )
+
+    def run_sleep_cycle(
+        self,
+        *,
+        dry_run: bool = False,
+        seed: int = 42,
+        n_practice: int = 8,
+        synth_backend: Any | None = None,
+        enable_gap_synthesis: bool = True,
+    ) -> dict[str, Any]:
+        """Run unified Phase 7 Wake/Sleep RSI cycle (dry_run uses isolated temp copy)."""
+        if dry_run:
+            return NovusSleepCycle.run_dry_copy(
+                self.gen_dir,
+                device=self.device,
+                seed=seed,
+                n_practice=n_practice,
+                enable_gap_synthesis=enable_gap_synthesis,
+            )
+        cycle = NovusSleepCycle(receipts_path=self.sleep_receipts_path)
+        return cycle.run(
+            self,
+            n_practice=n_practice,
+            seed=seed,
+            synth_backend=synth_backend,
+            enable_gap_synthesis=enable_gap_synthesis,
+        )
+
     def plan_query(self, text: str) -> dict[str, Any]:
         """Explicit Phase 6 unified single-tree planning query (strict fail-closed on missing facts)."""
         t0 = time.perf_counter()
@@ -1838,10 +1899,61 @@ class CommandHandler:
             reasons = "; ".join(rep.get("fail_reasons", []))
             return f"ROLLED BACK `{spec_id}` (kept `gen_{rep.get('from_gen', 0)}`): {reasons}"
 
+        if cmd == "!gaps":
+            if tier < TrustTier.TRUSTED_TEACHER:
+                self._log(cmd, tier, author_id, {"action": "teacher_only", "latency_ms": 0.0})
+                return "Denied: `!gaps` is restricted to OWNER and TRUSTED_TEACHER."
+            self._log(cmd, tier, author_id, {"action": "gaps", "latency_ms": 0.0})
+            return self.bot.gaps_summary()
+
         if cmd == "!sleep":
+            sub = arg.strip().lower()
+            if sub == "dry":
+                if tier < TrustTier.TRUSTED_TEACHER:
+                    self._log(cmd, tier, author_id, {"action": "teacher_only", "latency_ms": 0.0})
+                    return "Denied: `!sleep dry` is restricted to OWNER and TRUSTED_TEACHER."
+                rep = self.bot.run_sleep_cycle(dry_run=True)
+                self._log(cmd, tier, author_id, {"action": f"sleep_dry_{rep.get('decision', 'unknown')}", "latency_ms": 0.0})
+                vp = rep.get("verifiable_pass_rate") or {}
+                cm = rep.get("candidate_metrics") or {}
+                return (
+                    f"DRY-RUN Sleep (`gen_{rep.get('from_gen', 0)} -> gen_{rep.get('to_gen', 0)}`): "
+                    f"`{rep.get('decision', 'SKIPPED')}` | "
+                    f"gap=`{rep.get('gap_proposal') or 'none'}` ({rep.get('synth_status', 'none')}) | "
+                    f"ver_pass `{float(vp.get('base', 0.0)):.2f}->{float(vp.get('cand', 0.0)):.2f}` | "
+                    f"abs `{float(cm.get('distractor_abstain_rate', 0.0)):.2f}` | "
+                    f"drift `{float(cm.get('base_nll_drift', 0.0)):.2e}` | live checkpoint untouched"
+                )
             if tier != TrustTier.OWNER:
                 self._log(cmd, tier, author_id, {"action": "owner_only", "latency_ms": 0.0})
                 return "Denied: `!sleep` is OWNER-only."
+            if hasattr(self.bot, "run_sleep_cycle") and sub != "consolidate":
+                rep = self.bot.run_sleep_cycle(dry_run=False)
+                self._log(cmd, tier, author_id, {"action": rep.get("decision", "sleep_cycle"), "latency_ms": 0.0})
+                if rep.get("decision") == "PROMOTED":
+                    if hasattr(self.bot, "snapshot"):
+                        self.bot.snapshot(self.snapshot_path)
+                    vp = rep.get("verifiable_pass_rate") or {}
+                    bm = rep.get("baseline_metrics") or {}
+                    cm = rep.get("candidate_metrics") or {}
+                    return (
+                        f"PROMOTED `gen_{rep['from_gen']} -> gen_{rep['to_gen']}` | "
+                        f"gap=`{rep.get('gap_proposal') or 'none'}` ({rep.get('synth_status', 'none')}) | "
+                        f"ver_pass `{float(vp.get('base', 0.0)):.2f}->{float(vp.get('cand', 0.0)):.2f}` | "
+                        f"top1 `{float(bm.get('heldout_top1', 0.0)):.2f}->{float(cm.get('heldout_top1', 0.0)):.2f}` | "
+                        f"abs `{float(cm.get('distractor_abstain_rate', 0.0)):.2f}` | "
+                        f"ood `{float(rep.get('ood_scale_pass_rate', 0.0)):.2f}` | "
+                        f"drift `{float(cm.get('base_nll_drift', 0.0)):.2e}` | "
+                        f"lb=`{rep.get('loop_breaker', {}).get('status', 'CONTINUE')}`"
+                    )
+                if rep.get("decision") == "ROLLED_BACK":
+                    reasons = "; ".join(rep.get("fail_reasons", []))
+                    return (
+                        f"ROLLED BACK (kept `gen_{rep['from_gen']}`): {reasons} | "
+                        f"synth=`{rep.get('synth_status', 'none')}` | "
+                        f"lb=`{rep.get('loop_breaker', {}).get('status', 'CONTINUE')}`"
+                    )
+                return f"Sleep skipped: {rep.get('reason', 'unknown')}"
             rep = self.bot.sleep_consolidate()
             self._log(cmd, tier, author_id, {"action": rep.get("decision", rep.get("action", "sleep")), "latency_ms": 0.0})
             diag = rep.get("diagnostics") or {}

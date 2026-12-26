@@ -323,6 +323,42 @@ def _extract_bandwidth(q: str) -> dict[str, Any] | None:
     return None
 
 
+def _extract_rc(q: str) -> dict[str, Any] | None:
+    v0_m = re.search(r"(?:V0\s*=\s*|step\s+|under\s+|from\s+)?([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:v|volts?)\b", q, re.I)
+    r_m = re.search(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:ohms?|Ω)\b", q, re.I)
+    c_m = re.search(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:e[-+]?\d+)?)\s*(?:f|farads?)\b", q, re.I)
+    t_m = re.search(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:s|sec|secs|seconds?)\b", q, re.I)
+    if v0_m and r_m and c_m and t_m:
+        r_val = _parse_float(r_m.group(1))
+        c_val = _parse_float(c_m.group(1))
+        if r_val > 0.0 and c_val > 0.0:
+            return {"v0": _parse_float(v0_m.group(1)), "r": r_val, "c": c_val, "t": _parse_float(t_m.group(1))}
+    nums = [_parse_float(x) for x in _NUM_RE.findall(q)]
+    if len(nums) >= 4 and nums[1] > 0.0 and nums[2] > 0.0:
+        return {"v0": nums[0], "r": nums[1], "c": nums[2], "t": nums[3]}
+    return None
+
+
+def _extract_heat_capacity(q: str) -> dict[str, Any] | None:
+    m_m = re.search(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*kg\b", q, re.I)
+    c_m = re.search(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*j/\(?kg[*·/\s]*k\)?", q, re.I)
+    dt_m = re.search(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:k|kelvin|deg|degrees?)\b", q, re.I)
+    if m_m and c_m and dt_m:
+        return {"m": _parse_float(m_m.group(1)), "c": _parse_float(c_m.group(1)), "dt": _parse_float(dt_m.group(1))}
+    nums = [_parse_float(x) for x in _NUM_RE.findall(q)]
+    if len(nums) >= 3:
+        return {"m": nums[0], "c": nums[1], "dt": nums[2]}
+    return None
+
+
+def _sample_rc(rng: np.random.Generator, sc: int) -> dict[str, Any]:
+    v0 = float(int(rng.choice([5, 10, 12, 20, 24])) * sc)
+    r = float(int(rng.choice([50, 100, 200, 500])) * sc)
+    c = float(rng.choice([0.01, 0.02, 0.05]))
+    t = round(float(r * c * float(rng.choice([0.5, 1.0, 1.5, 2.0]))), 4)
+    return {"v0": v0, "r": r, "c": c, "t": t}
+
+
 SYNTHESIS_SPECS: dict[str, SkillSpec] = {
     "skill_compound_growth": SkillSpec(
         spec_id="skill_compound_growth",
@@ -422,6 +458,75 @@ SYNTHESIS_SPECS: dict[str, SkillSpec] = {
         },
         format_prompt_kwargs=lambda ops: {"size_gb": _fmt_num(ops["size_gb"]), "rate_mbps": _fmt_num(ops["rate_mbps"])},
     ),
+    "skill_rc_time_constant": SkillSpec(
+        spec_id="skill_rc_time_constant",
+        module_id="mod_synth_rc_time_constant_v1",
+        description="Compute RC circuit step response voltage V(t) = v0 * (1 - exp(-t / (r * c))).",
+        signature_hint="def compute(operands): # operands keys: 'v0' (volts), 'r' (ohms), 'c' (farads), 't' (seconds)",
+        rule_card=(
+            "RC circuit time constant rule: tau equals resistance R in ohms times capacitance C in farads; "
+            "step response voltage V(t) equals V0 * (1 - exp(-t / (R * C)))."
+        ),
+        unit="V",
+        abs_tol=1e-2,
+        train_templates=(
+            "An RC circuit with {r} ohms and {c} F is driven by a {v0} V step; find capacitor voltage after {t} seconds.",
+            "Compute RC step response voltage in V for V0={v0} V, R={r} ohms, C={c} F at t={t} s.",
+            "Calculate voltage in V across a {c} F capacitor in series with {r} ohms after {t} seconds under {v0} V.",
+            "With {v0} V applied to {r} ohms and {c} F, what is capacitor voltage in V at {t} seconds?",
+        ),
+        eval_templates=(
+            "Determine capacitor voltage in V when {v0} V charges {r} ohms and {c} F for {t} s.",
+            "Evaluate the RC charging voltage in V for source {v0} V, resistance {r} ohms, capacitance {c} F, time {t} seconds.",
+            "What voltage in V appears across {c} F with {r} ohms after {t} seconds of a {v0} V step?",
+            "Report RC transient voltage in V given {v0} V, {r} ohms, {c} F, and elapsed {t} seconds.",
+        ),
+        extract_operands=_extract_rc,
+        oracle=lambda ops: float(ops["v0"]) * (1.0 - math.exp(-float(ops["t"]) / (float(ops["r"]) * float(ops["c"])))),
+        sample_operands=_sample_rc,
+        format_prompt_kwargs=lambda ops: {
+            "v0": _fmt_num(ops["v0"]),
+            "r": _fmt_num(ops["r"]),
+            "c": _fmt_num(ops["c"]),
+            "t": _fmt_num(ops["t"]),
+        },
+    ),
+    "skill_heat_capacity": SkillSpec(
+        spec_id="skill_heat_capacity",
+        module_id="mod_synth_heat_capacity_v1",
+        description="Compute thermal energy Q = m * c * dt (mass in kg, specific heat in J/(kg*K), delta-T in K).",
+        signature_hint="def compute(operands): # operands keys: 'm' (kg), 'c' (J/(kg*K)), 'dt' (K)",
+        rule_card=(
+            "Heat capacity rule: thermal energy Q in joules equals mass m in kg multiplied by specific heat capacity c "
+            "in J/(kg*K) multiplied by temperature change dT in K. Formula: Q = m * c * dT."
+        ),
+        unit="J",
+        abs_tol=1e-2,
+        train_templates=(
+            "Compute thermal energy Q in J to heat {m} kg with specific heat {c} J/(kg*K) by {dt} K.",
+            "How many joules are required to raise {m} kg at {c} J/(kg*K) by {dt} K?",
+            "Calculate heat Q in joules for mass {m} kg, specific heat {c} J/(kg*K), temperature change {dt} K.",
+            "Find energy in J absorbed by {m} kg with c={c} J/(kg*K) warming through {dt} K.",
+        ),
+        eval_templates=(
+            "Determine heat energy in J needed for {m} kg, specific heat {c} J/(kg*K), delta-T {dt} K.",
+            "What total thermal energy in J raises {m} kg of material ({c} J/(kg*K)) by {dt} K?",
+            "Evaluate Q = m c dT in joules for {m} kg at {c} J/(kg*K) across {dt} K.",
+            "State thermal joules transferred to {m} kg with capacity {c} J/(kg*K) changing by {dt} K.",
+        ),
+        extract_operands=_extract_heat_capacity,
+        oracle=lambda ops: float(ops["m"]) * float(ops["c"]) * float(ops["dt"]),
+        sample_operands=lambda rng, sc: {
+            "m": float(int(rng.choice([1, 2, 3, 4, 5])) * sc),
+            "c": float(int(rng.choice([400, 900, 2100, 4184]))),
+            "dt": float(int(rng.integers(5, 25)) * sc),
+        },
+        format_prompt_kwargs=lambda ops: {
+            "m": _fmt_num(ops["m"]),
+            "c": _fmt_num(ops["c"]),
+            "dt": _fmt_num(ops["dt"]),
+        },
+    ),
 }
 
 
@@ -445,6 +550,7 @@ class SynthesizedSkillModule(CompiledSkillModule):
         *,
         version: int = 1,
         created_at: str | None = None,
+        audit_certificate: dict[str, Any] | None = None,
     ) -> None:
         safe, violations = verify_ast_safety(source_code)
         if not safe:
@@ -453,6 +559,7 @@ class SynthesizedSkillModule(CompiledSkillModule):
         self.source_code = source_code
         self.version = int(version)
         self.created_at = created_at or datetime.now(timezone.utc).isoformat()
+        self.audit_certificate = dict(audit_certificate) if audit_certificate is not None else None
         self.module_id = spec.module_id
         self.fact_id = spec.spec_id
         self.weight_count = len(source_code.encode("utf-8"))
@@ -537,7 +644,7 @@ class SynthesizedSkillModule(CompiledSkillModule):
         }
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "spec_id": self.fact_id,
             "module_id": self.module_id,
             "origin": self.origin,
@@ -545,15 +652,20 @@ class SynthesizedSkillModule(CompiledSkillModule):
             "source_code": self.source_code,
             "created_at": self.created_at,
         }
+        if self.audit_certificate is not None:
+            payload["audit_certificate"] = dict(self.audit_certificate)
+        return payload
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> SynthesizedSkillModule:
         spec = get_skill_spec(str(data["spec_id"]))
+        cert = data.get("audit_certificate")
         return cls(
             spec=spec,
             source_code=str(data["source_code"]),
             version=int(data.get("version", 1)),
             created_at=data.get("created_at"),
+            audit_certificate=dict(cert) if isinstance(cert, dict) else None,
         )
 
 
@@ -568,15 +680,26 @@ def save_synthesized_skills(path: str | Path, modules: Sequence[SynthesizedSkill
     return hashlib.sha256(raw).hexdigest(), oct(stat.S_IMODE(os.stat(p).st_mode))
 
 
-def load_synthesized_skills(path: str | Path) -> list[SynthesizedSkillModule]:
-    """Load persisted synthesized skills, re-verifying AST safety on every module."""
+def load_synthesized_skills(
+    path: str | Path,
+    *,
+    require_audit_cert: bool = False,
+) -> list[SynthesizedSkillModule]:
+    """Load persisted synthesized skills, enforcing AST safety and SHA-256 AuditCertificate lock."""
+    from helion.novus_adversarial_audit import verify_certificate_integrity
+
     p = Path(path)
     if not p.exists():
         return []
     payload = json.loads(p.read_text(encoding="utf-8"))
     out: list[SynthesizedSkillModule] = []
     for item in payload.get("skills", []):
-        out.append(SynthesizedSkillModule.from_dict(item))
+        mod = SynthesizedSkillModule.from_dict(item)
+        if mod.audit_certificate is not None or require_audit_cert:
+            ok_cert, reason = verify_certificate_integrity(mod.source_code, mod.audit_certificate)
+            if not ok_cert:
+                raise ValueError(f"AuditCertificate verification failed for {mod.fact_id}: {reason}")
+        out.append(mod)
     return out
 
 
@@ -719,6 +842,22 @@ class MockSynthesizerBackend(SynthesizerBackend):
             "    rate_mbps = float(operands['rate_mbps'])\n"
             "    return float((size_gb * 8000.0) / rate_mbps)\n"
         ),
+        "skill_rc_time_constant": (
+            "import math\n"
+            "def compute(operands):\n"
+            "    v0 = float(operands['v0'])\n"
+            "    r = float(operands['r'])\n"
+            "    c = float(operands['c'])\n"
+            "    t = float(operands['t'])\n"
+            "    return float(v0 * (1.0 - math.exp(-t / (r * c))))\n"
+        ),
+        "skill_heat_capacity": (
+            "def compute(operands):\n"
+            "    m = float(operands['m'])\n"
+            "    c = float(operands['c'])\n"
+            "    dt = float(operands['dt'])\n"
+            "    return float(m * c * dt)\n"
+        ),
     }
 
     def __init__(self, mode: str = "valid") -> None:
@@ -812,6 +951,9 @@ def run_skill_synthesis_cycle(
     synth_store_path: str | Path | None = None,
     seed: int = 42,
     run_shadow_gate: bool = True,
+    require_adversarial_audit: bool = False,
+    existing_anchors: Any | None = None,
+    candidate_anchor: Any | None = None,
 ) -> dict[str, Any]:
     """Synthesize -> AST check -> sandbox eval -> 2x-4x OOD gate -> Dual Shadow Gate -> promote/rollback."""
     from helion.novus_rsi_phase2 import evolution_file_lock, run_autonomous_evolution
@@ -869,6 +1011,25 @@ def run_skill_synthesis_cycle(
             prev_error = f"ood_scale_failed: {ood_res.get('passed')}/{ood_res.get('total')} ({ood_res.get('pass_rate')})"
             failed_source_cache[src_sha] = prev_error
             continue
+        if require_adversarial_audit:
+            from helion.novus_adversarial_audit import IndependentSkillAuditor, verify_certificate_integrity
+
+            auditor = IndependentSkillAuditor()
+            cert = auditor.audit(
+                spec,
+                src,
+                existing_anchors=existing_anchors,
+                candidate_anchor=candidate_anchor,
+                seed=seed,
+            )
+            ok_int, int_reason = verify_certificate_integrity(src, cert)
+            if not cert.passed or not ok_int:
+                prev_error = "adversarial_audit_failed: " + (
+                    int_reason if not ok_int else "; ".join(cert.failure_reasons)
+                )
+                failed_source_cache[src_sha] = prev_error
+                continue
+            mod = SynthesizedSkillModule(spec=spec, source_code=src, audit_certificate=cert.to_dict())
         verified_mod = mod
         break
 

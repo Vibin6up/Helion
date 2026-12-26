@@ -1,0 +1,14 @@
+# Reference-only systemd user service template (NOT auto-installed or enabled).
+# Runs the isolated --dry-run check by default; never mutates live checkpoints unless
+# explicitly configured by the operator.
+
+[Unit]
+Description=Novus Phase 7 Wake/Sleep RSI Cycle (dry-run template)
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Helion
+Environment=PYTHONPATH=.
+ExecStart=%h/Helion/.venv_discord/bin/python -m helion.novus_sleep_cycle --dry-run
+Nice=10
