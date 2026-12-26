@@ -50,8 +50,8 @@ from helion.novus_rsi import (
     DEFAULT_CORRECTIONS_LOG,
     DEFAULT_EVOLUTION_LOG,
     DEFAULT_GENERATIONS_DIR,
-    EVAL_NL_DISTRACTORS,
-    TRAIN_NL_DISTRACTORS,
+    GATE_HELDOUT_DISTRACTORS,
+    TRAIN_CONE_ANCHORS,
     TrainableNeuralKeyProjector,
     append_correction_log,
     discover_latest_generation,
@@ -1051,7 +1051,7 @@ class DualBackendLabBot:
             f"promotions=`{promos}` | rollbacks=`{rbs}` | {trend}"
         )
 
-    def sleep_consolidate(self, steps: int = 50, lr: float = 6e-3, seed: int = 42) -> dict[str, Any]:
+    def sleep_consolidate(self, steps: int | None = None, lr: float = 6e-3, seed: int = 42) -> dict[str, Any]:
         """Run Wake->Sleep->Shadow Gate->Promote/Rollback using buffered !correct pairs."""
         if self.backend != "path_b" or self.key_encoder_name != "neural_rsi" or self.neural_projector is None:
             return {"action": "sleep_skipped", "reason": "requires --backend path_b --key-encoder neural_rsi"}
@@ -1071,10 +1071,10 @@ class DualBackendLabBot:
                 self._base_keys[fid] = self._encode_base_key_tensor(rec.text).detach().clone()
             mem_base[fid] = self._base_keys[fid]
 
-        assert set(TRAIN_NL_DISTRACTORS).isdisjoint(set(EVAL_NL_DISTRACTORS))
+        assert set(TRAIN_CONE_ANCHORS).isdisjoint(set(GATE_HELDOUT_DISTRACTORS))
         tr_p, ev_p, _ = split_disjoint_pairs(pairs, eval_frac=0.35, seed=seed)
-        tr_dist = [self._encode_base_key_tensor(q) for q in TRAIN_NL_DISTRACTORS]
-        ev_dist = [self._encode_base_key_tensor(q) for q in EVAL_NL_DISTRACTORS]
+        tr_dist = [self._encode_base_key_tensor(q) for q in TRAIN_CONE_ANCHORS]
+        ev_dist = [self._encode_base_key_tensor(q) for q in GATE_HELDOUT_DISTRACTORS]
         # Verify poison block gate on live AM-Sentry
         poison_ok = not self.sentry.screen_write(np.ones(64) / 8.0, label=7, trust_tier=TrustTier.PUBLIC, salience=9.0).allowed
         new_proj, new_gen, report = run_sleep_consolidation(
@@ -1296,6 +1296,14 @@ class CommandHandler:
                 return "Denied: `!sleep` is OWNER-only."
             rep = self.bot.sleep_consolidate()
             self._log(cmd, tier, author_id, {"action": rep.get("decision", rep.get("action", "sleep")), "latency_ms": 0.0})
+            diag = rep.get("diagnostics") or {}
+            cm_fb = rep.get("candidate_metrics") or {}
+            diag_str = (
+                f" | pos_cos=`{float(diag.get('pos_cos', cm_fb.get('mean_pos_cos', 0.0))):.3f}`"
+                f" | dmax=`{float(diag.get('distractor_max_cos', cm_fb.get('distractor_max_cos', 0.0))):.3f}`"
+                f" | thr=`{float(diag.get('thr', rep.get('sim_threshold', 0.60))):.2f}`"
+                f" | n={diag.get('n_train', rep.get('train_count', 0))}/{diag.get('n_eval', rep.get('eval_count', 0))}/{diag.get('n_dist', rep.get('eval_distractor_count', 0))}"
+            )
             if rep.get("decision") == "PROMOTED":
                 if hasattr(self.bot, "snapshot"):
                     self.bot.snapshot(self.snapshot_path)
@@ -1306,10 +1314,11 @@ class CommandHandler:
                     f"top1 `{bm['heldout_top1']:.3f}->{cm['heldout_top1']:.3f}` | "
                     f"top3 `{bm['heldout_top3']:.3f}->{cm['heldout_top3']:.3f}` | "
                     f"abs `{cm['distractor_abstain_rate']:.3f}` | drift `{cm['base_nll_drift']:.2e}`"
+                    f"{diag_str}"
                 )
             if rep.get("decision") == "ROLLED_BACK":
                 reasons = "; ".join(rep.get("fail_reasons", []))
-                return f"ROLLED BACK (kept `gen_{rep['from_gen']}`): {reasons}"
+                return f"ROLLED BACK (kept `gen_{rep['from_gen']}`): {reasons}{diag_str}"
             return f"Sleep skipped: {rep.get('reason', 'unknown')}"
 
         if cmd == "!forget":

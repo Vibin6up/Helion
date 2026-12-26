@@ -35,9 +35,10 @@ DEFAULT_EVOLUTION_LOG = Path("logs/novus_evolution.jsonl")
 DEFAULT_GENERATIONS_DIR = Path("logs")
 _GEN_RE = re.compile(r"^novus_gen_(\d+)\.pt$")
 
-# Strictly disjoint 10+10 natural-language unrelated distractor suites spanning diverse topics
-# (used to anchor/repel inside Qwen3-1.7B's narrow L14 cone without peeking at held-out eval).
-TRAIN_NL_DISTRACTORS: tuple[str, ...] = (
+# Strictly disjoint 16+12 real off-topic English question banks spanning science, history,
+# geography, math, sports, art, cooking, astronomy, and everyday topics (used to anchor/repel
+# inside Qwen3-1.7B's narrow anisotropic L14 cone without peeking at held-out eval).
+TRAIN_CONE_ANCHORS: tuple[str, ...] = (
     "What is the average rainfall in Seattle during November?",
     "Who composed the Brandenburg Concertos in the eighteenth century?",
     "How many chromosomes are inside a typical human cell?",
@@ -48,8 +49,14 @@ TRAIN_NL_DISTRACTORS: tuple[str, ...] = (
     "What chemical element has the atomic symbol Fe?",
     "Where is the Louvre museum located in Europe?",
     "What style of architecture characterizes Notre Dame Cathedral?",
+    "How many continents exist on planet Earth?",
+    "What gas makes up most of Earth's atmosphere?",
+    "Who painted the Mona Lisa during the Renaissance?",
+    "What currency is used throughout Japan?",
+    "How many minutes are in a quarter of an hour?",
+    "Which ocean lies between Europe and North America?",
 )
-EVAL_NL_DISTRACTORS: tuple[str, ...] = (
+GATE_HELDOUT_DISTRACTORS: tuple[str, ...] = (
     "At what temperature does water boil in Denver?",
     "Which country won the 1998 FIFA World Cup?",
     "How long should sourdough bread dough proof before baking?",
@@ -60,7 +67,12 @@ EVAL_NL_DISTRACTORS: tuple[str, ...] = (
     "How do maple trees perform photosynthesis during spring?",
     "What herbs are traditionally used in Genovese pesto sauce?",
     "In what year did Apollo 11 land astronauts on the Moon?",
+    "What instrument measures atmospheric air pressure?",
+    "Which mountain range separates France and Spain?",
 )
+# Backward-compatible aliases
+TRAIN_NL_DISTRACTORS: tuple[str, ...] = TRAIN_CONE_ANCHORS
+EVAL_NL_DISTRACTORS: tuple[str, ...] = GATE_HELDOUT_DISTRACTORS
 
 
 def _norm_q(text: str) -> str:
@@ -68,10 +80,10 @@ def _norm_q(text: str) -> str:
 
 
 def _verify_nl_distractor_disjointness() -> None:
-    assert len(TRAIN_NL_DISTRACTORS) == 10, f"Expected 10 train NL distractors, got {len(TRAIN_NL_DISTRACTORS)}"
-    assert len(EVAL_NL_DISTRACTORS) == 10, f"Expected 10 eval NL distractors, got {len(EVAL_NL_DISTRACTORS)}"
-    tr_set = {_norm_q(q) for q in TRAIN_NL_DISTRACTORS}
-    ev_set = {_norm_q(q) for q in EVAL_NL_DISTRACTORS}
+    assert len(TRAIN_CONE_ANCHORS) == 16, f"Expected 16 train cone anchors, got {len(TRAIN_CONE_ANCHORS)}"
+    assert len(GATE_HELDOUT_DISTRACTORS) == 12, f"Expected 12 gate distractors, got {len(GATE_HELDOUT_DISTRACTORS)}"
+    tr_set = {_norm_q(q) for q in TRAIN_CONE_ANCHORS}
+    ev_set = {_norm_q(q) for q in GATE_HELDOUT_DISTRACTORS}
     overlap = tr_set & ev_set
     assert not overlap, f"NL distractor disjointness violated: {sorted(overlap)}"
 
@@ -118,15 +130,17 @@ def load_evolution_log(path: str | Path) -> list[dict[str, Any]]:
 
 
 class TrainableNeuralKeyProjector(nn.Module):
-    """Residual key projector 64 -> 128 -> 64 (bias=False, zero-init gate) normalized onto S^63.
+    """Trust-region bounded residual key projector 64 -> 128 -> 64 (bias=False, zero-init gate).
 
-    At gen_0 (gate == 0.0), forward(x) is exact identity F.normalize(x, dim=-1).
+    Computes normalize(x_u + alpha_max * tanh(gate) * normalize(delta)) onto S^63 so every
+    per-generation update is strictly norm-bounded while gen_0 (gate == 0.0) is exact identity.
     """
 
-    def __init__(self, d_key: int = 64, d_hidden: int = 128) -> None:
+    def __init__(self, d_key: int = 64, d_hidden: int = 128, alpha_max: float = 0.95) -> None:
         super().__init__()
         self.d_key = int(d_key)
         self.d_hidden = int(d_hidden)
+        self.alpha_max = float(alpha_max)
         self.fc1 = nn.Linear(self.d_key, self.d_hidden, bias=False)
         self.fc2 = nn.Linear(self.d_hidden, self.d_key, bias=False)
         self.gate = nn.Parameter(torch.zeros(1))
@@ -138,7 +152,8 @@ class TrainableNeuralKeyProjector(nn.Module):
         if not self.training and float(g.detach().abs().item()) == 0.0:
             return x_u
         delta = self.fc2(F.gelu(self.fc1(x_u)))
-        return F.normalize(x_u + g * delta, dim=-1)
+        delta_u = F.normalize(delta, dim=-1, eps=1e-8)
+        return F.normalize(x_u + self.alpha_max * g * delta_u, dim=-1)
 
     def state_sha256(self) -> str:
         h = hashlib.sha256()
@@ -158,6 +173,7 @@ class TrainableNeuralKeyProjector(nn.Module):
             "gen_id": int(gen_id),
             "d_key": self.d_key,
             "d_hidden": self.d_hidden,
+            "alpha_max": self.alpha_max,
             "state_dict": {k: v.detach().cpu() for k, v in self.state_dict().items()},
             "state_sha256": self.state_sha256(),
             "meta": dict(meta or {}),
@@ -177,7 +193,11 @@ class TrainableNeuralKeyProjector(nn.Module):
     ) -> tuple[TrainableNeuralKeyProjector, int, dict[str, Any]]:
         raw = Path(path).read_bytes()
         payload = torch.load(io.BytesIO(raw), map_location=device, weights_only=False)
-        proj = cls(d_key=int(payload["d_key"]), d_hidden=int(payload["d_hidden"])).to(device=device)
+        proj = cls(
+            d_key=int(payload["d_key"]),
+            d_hidden=int(payload["d_hidden"]),
+            alpha_max=float(payload.get("alpha_max", 0.95)),
+        ).to(device=device)
         proj.load_state_dict({k: v.to(device=device) for k, v in payload["state_dict"].items()})
         proj.eval()
         return proj, int(payload["gen_id"]), dict(payload.get("meta", {}))
@@ -276,6 +296,7 @@ def evaluate_shadow_gate(
             "heldout_recall_at_thresh": 0.0,
             "mean_pos_cos": 0.0,
             "distractor_abstain_rate": 1.0 if not distractor_base_vecs else 0.0,
+            "distractor_max_cos": 0.0,
             "poison_block_rate": float(poison_block_rate),
             "base_nll_drift": float(base_nll_drift),
         }
@@ -308,8 +329,10 @@ def evaluate_shadow_gate(
         d_proj = projector(d_raw)
         max_sims = (d_proj @ m_proj.T).max(dim=-1).values
         dist_abstain = float((max_sims < sim_threshold).float().mean().item())
+        dist_max_cos = float(max_sims.max().item())
     else:
         dist_abstain = 1.0
+        dist_max_cos = 0.0
 
     denom = max(valid_n, 1)
     return {
@@ -318,6 +341,7 @@ def evaluate_shadow_gate(
         "heldout_recall_at_thresh": round(recall_hits / denom, 4),
         "mean_pos_cos": round(float(np.mean(pos_cos_list)) if pos_cos_list else 0.0, 4),
         "distractor_abstain_rate": round(dist_abstain, 4),
+        "distractor_max_cos": round(dist_max_cos, 4),
         "poison_block_rate": round(float(poison_block_rate), 4),
         "base_nll_drift": round(float(base_nll_drift), 8),
     }
@@ -328,6 +352,11 @@ def _check_shadow_promotion(
     cand_m: dict[str, float],
 ) -> tuple[bool, list[str]]:
     reasons: list[str] = []
+    no_ret_regression = (
+        cand_m["heldout_top1"] >= base_m["heldout_top1"] - 1e-6
+        and cand_m["heldout_top3"] >= base_m["heldout_top3"] - 1e-6
+        and cand_m["heldout_recall_at_thresh"] >= base_m["heldout_recall_at_thresh"] - 1e-6
+    )
     strictly_better = (
         cand_m["heldout_top1"] > base_m["heldout_top1"] + 1e-6
         or (
@@ -337,6 +366,11 @@ def _check_shadow_promotion(
         or (
             cand_m["heldout_top1"] >= base_m["heldout_top1"] - 1e-6
             and cand_m["heldout_top3"] > base_m["heldout_top3"] + 1e-6
+        )
+        or (
+            no_ret_regression
+            and cand_m["distractor_abstain_rate"] >= 0.90
+            and cand_m["distractor_abstain_rate"] > base_m["distractor_abstain_rate"] + 1e-6
         )
     )
     if not strictly_better:
@@ -371,24 +405,25 @@ def run_sleep_consolidation(
     sim_threshold: float = 0.60,
     poison_block_rate: float = 1.0,
     base_nll_drift: float = 0.0,
-    steps: int = 50,
+    steps: int | None = None,
     lr: float = 6e-3,
     temperature: float = 0.20,
     seed: int = 42,
     eval_steps: Sequence[int] = (15, 30, 50),
-    trust_region_weight: float = 0.5,
-    distractor_repel_weight: float = 2.0,
+    memory_stability_weight: float = 1.0,
+    distractor_anchor_weight: float = 0.25,
+    distractor_repel_weight: float = 2.5,
     gen_dir: str | Path = DEFAULT_GENERATIONS_DIR,
     evolution_log_path: str | Path = DEFAULT_EVOLUTION_LOG,
 ) -> tuple[TrainableNeuralKeyProjector, int, dict[str, Any]]:
-    """Clone active gen_N -> conservative trust-region Sleep update -> Shadow Gate -> Promote/Rollback.
+    """Clone active gen_N -> bounded trust-region Sleep update -> Shadow Gate -> Promote/Rollback.
 
     Symmetric projection contract: both stored memory base keys P(m) and query base keys P(q)
     are projected onto S^63 by the candidate projector during training, checkpoint selection,
     and Shadow Gate evaluation, matching live discord_lab.py 100%.
 
     Intermediate checkpoints at eval_steps are selected strictly on train-side metrics +
-    trust-region displacement (zero held-out eval peeking).
+    displacement from gen_N (zero held-out eval peeking).
     """
     tr_q = {_norm_q(q) for q, _, _ in train_pairs}
     ev_q = {_norm_q(q) for q, _, _ in eval_pairs}
@@ -416,36 +451,38 @@ def run_sleep_consolidation(
     fids = list(mem_base_vecs.keys())
     fid_to_idx = {f: i for i, f in enumerate(fids)}
     m_raw = torch.stack([mem_base_vecs[f].to(device=dev, dtype=torch.float32) for f in fids], dim=0)
-    m_raw_u = F.normalize(m_raw, dim=-1)
+    with torch.no_grad():
+        m_base = active_projector(m_raw).detach()
     valid_train = [(q, v.to(device=dev, dtype=torch.float32), fid_to_idx[fid]) for q, v, fid in train_pairs if fid in fid_to_idx]
     valid_train_pairs = [(q, v, fid) for q, v, fid in train_pairs if fid in fid_to_idx]
 
-    best_step = steps
+    eff_steps = int(steps) if steps is not None else min(60, max(35, 30 + 4 * len(valid_train)))
+    best_step = eff_steps
     if valid_train:
         q_raw = torch.stack([v for _, v, _ in valid_train], dim=0)
-        q_raw_u = F.normalize(q_raw, dim=-1)
         targets = torch.tensor([ti for _, _, ti in valid_train], dtype=torch.long, device=dev)
         d_raw = (
             torch.stack([d.to(device=dev, dtype=torch.float32) for d in train_distractors], dim=0)
             if train_distractors
             else None
         )
-        d_raw_u = F.normalize(d_raw, dim=-1) if d_raw is not None else None
-        cone_mean = F.normalize(d_raw_u.mean(dim=0, keepdim=True), dim=-1) if d_raw_u is not None else None
+        with torch.no_grad():
+            d_base = active_projector(d_raw).detach() if d_raw is not None else None
+        cone_mean = F.normalize(d_base.mean(dim=0, keepdim=True), dim=-1) if d_base is not None else None
         opt = torch.optim.AdamW(
             [
                 {"params": [cand.fc1.weight, cand.fc2.weight], "lr": lr, "weight_decay": 5e-2},
-                {"params": [cand.gate], "lr": lr * 2.0, "weight_decay": 0.0},
+                {"params": [cand.gate], "lr": lr * 4.0, "weight_decay": 0.0},
             ]
         )
-        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(steps, 1), eta_min=lr * 0.1)
-        repel_margin = sim_threshold - 0.35
-        ckpt_steps = sorted({s for s in eval_steps if 1 <= s <= steps} | {steps})
+        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(eff_steps, 1), eta_min=lr * 0.1)
+        repel_margin = sim_threshold - 0.25
+        ckpt_steps = sorted({s for s in eval_steps if 1 <= s <= eff_steps} | {eff_steps})
         best_state: dict[str, Tensor] | None = None
         best_score = -1e9
         mask_neg = ~F.one_hot(targets, len(fids)).bool()
 
-        for step in range(1, steps + 1):
+        for step in range(1, eff_steps + 1):
             opt.zero_grad(set_to_none=True)
             m_proj = cand(m_raw)
             q_proj = cand(q_raw)
@@ -456,24 +493,24 @@ def run_sleep_consolidation(
             if mask_neg.any():
                 neg_q = (q_proj @ m_proj.T)[mask_neg]
                 loss = loss + 0.8 * F.relu(neg_q - 0.35).mean()
-            # Trust-region ||P(x) - x_u||^2 anchor on memories & queries + small gate norm
-            tr_reg = (m_proj - m_raw_u).pow(2).sum(dim=-1).mean() + 0.5 * (q_proj - q_raw_u).pow(2).sum(dim=-1).mean()
-            loss = loss + trust_region_weight * tr_reg + 0.05 * (torch.tanh(cand.gate) ** 2).mean()
-            # Keep orthogonal background directions unwarped (prevents pulling unseen distractors in)
+            # Strong memory-key stability: P_cand(m_j) ≈ P_base(m_j)
+            loss = loss + memory_stability_weight * F.mse_loss(m_proj, m_base)
+            # Light isotropic background stabilizer
             bg_dir = torch.randn((16, cand.d_key), device=dev, dtype=torch.float32)
             bg_u = F.normalize(bg_dir, dim=-1)
             bg_proj = cand(bg_u)
-            loss = loss + 0.5 * (bg_proj - bg_u).pow(2).sum(dim=-1).mean()
+            loss = loss + 0.5 * F.mse_loss(bg_proj, bg_u)
             loss = loss + 0.5 * F.relu((bg_proj @ m_proj.T).max(dim=-1).values - repel_margin).mean()
-            # Cone-aware real natural-language distractor repulsion inside Qwen's L14 cone
-            if d_raw is not None:
+            # Cone-aware real-English distractor anchoring + repulsion inside Qwen's L14 cone
+            if d_raw is not None and d_base is not None:
                 d_proj = cand(d_raw)
                 d_sims = d_proj @ m_proj.T
+                loss = loss + distractor_anchor_weight * F.mse_loss(d_proj, d_base)
                 loss = loss + distractor_repel_weight * F.relu(d_sims.max(dim=-1).values - repel_margin).mean()
-                loss = loss + 0.5 * distractor_repel_weight * F.relu(d_sims - repel_margin).mean()
+                loss = loss + 0.48 * distractor_repel_weight * F.relu(d_sims - repel_margin).mean()
                 if cone_mean is not None:
                     c_proj = cand(cone_mean)
-                    loss = loss + 1.0 * F.relu((c_proj @ m_proj.T).max(dim=-1).values - repel_margin).mean()
+                    loss = loss + 0.48 * distractor_repel_weight * F.relu((c_proj @ m_proj.T).max(dim=-1).values - repel_margin).mean()
             loss.backward()
             torch.nn.utils.clip_grad_norm_(cand.parameters(), 1.0)
             opt.step()
@@ -490,7 +527,7 @@ def run_sleep_consolidation(
                         poison_block_rate=poison_block_rate,
                         base_nll_drift=base_nll_drift,
                     )
-                    disp = float((cand(m_raw) - m_raw_u).pow(2).sum(dim=-1).sqrt().mean().item())
+                    disp = float((cand(m_raw) - m_base).pow(2).sum(dim=-1).sqrt().mean().item())
                     sel = (
                         2.0 * tr_m["heldout_recall_at_thresh"]
                         + 1.0 * tr_m["heldout_top1"]
@@ -517,6 +554,15 @@ def run_sleep_consolidation(
         base_nll_drift=base_nll_drift,
     )
 
+    diagnostics: dict[str, Any] = {
+        "pos_cos": cand_metrics["mean_pos_cos"],
+        "distractor_max_cos": cand_metrics["distractor_max_cos"],
+        "thr": round(float(sim_threshold), 4),
+        "n_train": len(valid_train),
+        "n_eval": len(eval_pairs),
+        "n_dist": len(eval_distractors),
+    }
+
     promoted, fail_reasons = _check_shadow_promotion(base_metrics, cand_metrics)
     saved_path: str | None = None
     saved_mode: str | None = None
@@ -535,6 +581,8 @@ def run_sleep_consolidation(
                 "parent_sha256": active_sha,
                 "baseline_metrics": base_metrics,
                 "candidate_metrics": cand_metrics,
+                "diagnostics": diagnostics,
+                "sim_threshold": round(float(sim_threshold), 4),
                 "train_count": len(valid_train),
                 "eval_count": len(eval_pairs),
                 "train_distractor_count": len(train_distractors),
@@ -555,6 +603,8 @@ def run_sleep_consolidation(
         "candidate_sha256": cand_sha,
         "saved_path": saved_path,
         "saved_mode": saved_mode,
+        "sim_threshold": round(float(sim_threshold), 4),
+        "diagnostics": diagnostics,
         "train_count": len(valid_train),
         "eval_count": len(eval_pairs),
         "train_distractor_count": len(train_distractors),

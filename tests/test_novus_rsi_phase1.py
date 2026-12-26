@@ -26,8 +26,8 @@ import torch.nn.functional as F
 from discord_lab import CommandHandler, DualBackendLabBot, LiveBotConfig
 from helion.control_plane import TrustTier
 from helion.novus_rsi import (
-    EVAL_NL_DISTRACTORS,
-    TRAIN_NL_DISTRACTORS,
+    GATE_HELDOUT_DISTRACTORS,
+    TRAIN_CONE_ANCHORS,
     TrainableNeuralKeyProjector,
     discover_latest_generation,
     evaluate_shadow_gate,
@@ -45,6 +45,7 @@ class _MockRSIBot:
         self.current_gen = 0
         self._records: dict[str, Any] = {}
         self.corrections: list[dict[str, str]] = []
+        self.should_rollback = False
 
     def record_correction(self, q: str, a: str, speaker: str = "") -> dict[str, Any]:
         self.corrections.append({"q": q, "a": a, "speaker": speaker})
@@ -54,11 +55,23 @@ class _MockRSIBot:
         return f"gen=`gen_{self.current_gen}` | sha=`abc123` | promotions=`1` | rollbacks=`0`"
 
     def sleep_consolidate(self) -> dict[str, Any]:
+        diag = {"pos_cos": 0.812, "distractor_max_cos": 0.511, "thr": 0.60, "n_train": 5, "n_eval": 2, "n_dist": 12}
+        if self.should_rollback:
+            return {
+                "decision": "ROLLED_BACK",
+                "from_gen": self.current_gen,
+                "to_gen": self.current_gen,
+                "diagnostics": {"pos_cos": 0.31, "distractor_max_cos": 0.72, "thr": 0.60, "n_train": 5, "n_eval": 2, "n_dist": 12},
+                "baseline_metrics": {"heldout_top1": 0.50, "heldout_top3": 1.0, "distractor_abstain_rate": 0.5, "base_nll_drift": 0.0},
+                "candidate_metrics": {"heldout_top1": 0.0, "heldout_top3": 0.0, "distractor_abstain_rate": 0.5, "base_nll_drift": 0.0},
+                "fail_reasons": ["top1_regressed (0.500->0.000)"],
+            }
         self.current_gen += 1
         return {
             "decision": "PROMOTED",
             "from_gen": self.current_gen - 1,
             "to_gen": self.current_gen,
+            "diagnostics": diag,
             "baseline_metrics": {"heldout_top1": 0.25, "heldout_top3": 0.50, "distractor_abstain_rate": 1.0, "base_nll_drift": 0.0},
             "candidate_metrics": {"heldout_top1": 1.00, "heldout_top3": 1.00, "distractor_abstain_rate": 1.0, "base_nll_drift": 0.0},
             "fail_reasons": [],
@@ -67,7 +80,7 @@ class _MockRSIBot:
 
 class TestNovusRSIPhase1(unittest.TestCase):
     def test_01_projector_gen0_exact_identity_and_unit_sphere(self) -> None:
-        proj = TrainableNeuralKeyProjector(d_key=64, d_hidden=128).eval()
+        proj = TrainableNeuralKeyProjector(d_key=64, d_hidden=128, alpha_max=0.95).eval()
         self.assertEqual(sum(p.numel() for p in proj.parameters()), 64 * 128 + 128 * 64 + 1)
         x = torch.randn(16, 64)
         y = proj(x)
@@ -75,6 +88,13 @@ class TestNovusRSIPhase1(unittest.TestCase):
         self.assertEqual(float((y - expected).abs().max().item()), 0.0)
         norms = torch.linalg.vector_norm(y, dim=-1)
         self.assertLess(float((norms - 1.0).abs().max().item()), 1e-6)
+        # Verify trust-region bounded residual step when gate is non-zero
+        with torch.no_grad():
+            proj.gate.fill_(5.0)
+        y_moved = proj(x)
+        disp = torch.linalg.vector_norm(y_moved - expected, dim=-1)
+        self.assertLessEqual(float(disp.max().item()), proj.alpha_max + 1e-5)
+        self.assertLess(float((torch.linalg.vector_norm(y_moved, dim=-1) - 1.0).abs().max().item()), 1e-6)
 
     def test_02_promotion_disjoint_paraphrases_and_cold_restart(self) -> None:
         torch.manual_seed(7)
@@ -228,15 +248,24 @@ class TestNovusRSIPhase1(unittest.TestCase):
             self.assertIn("gen_0", rg)
             self.assertIn("promotions=`1`", rg)
 
-            # !sleep OWNER-only guard + promotion output
+            # !sleep OWNER-only guard + promotion & rollback diagnostic outputs
             self.assertIn("OWNER-only", handler.handle_message(42, 2, "!sleep") or "")
             rs = handler.handle_message(42, 1, "!sleep") or ""
             self.assertIn("PROMOTED `gen_0 -> gen_1`", rs)
+            self.assertIn("pos_cos=", rs)
+            self.assertIn("dmax=", rs)
+            self.assertIn("thr=", rs)
+            handler.bot.should_rollback = True
+            rb = handler.handle_message(42, 1, "!sleep") or ""
+            self.assertIn("ROLLED BACK", rb)
+            self.assertIn("pos_cos=", rb)
+            self.assertIn("dmax=", rb)
+            self.assertIn("thr=", rb)
 
     def test_05_real_qwen_l14_sleep_promotion_and_rollback(self) -> None:
-        self.assertEqual(len(TRAIN_NL_DISTRACTORS), 10)
-        self.assertEqual(len(EVAL_NL_DISTRACTORS), 10)
-        self.assertTrue(set(TRAIN_NL_DISTRACTORS).isdisjoint(set(EVAL_NL_DISTRACTORS)))
+        self.assertEqual(len(TRAIN_CONE_ANCHORS), 16)
+        self.assertEqual(len(GATE_HELDOUT_DISTRACTORS), 12)
+        self.assertTrue(set(TRAIN_CONE_ANCHORS).isdisjoint(set(GATE_HELDOUT_DISTRACTORS)))
 
         with tempfile.TemporaryDirectory() as td:
             td_p = Path(td)
@@ -281,8 +310,10 @@ class TestNovusRSIPhase1(unittest.TestCase):
             self.assertEqual(rep["from_gen"], 0)
             self.assertEqual(rep["to_gen"], 1)
             self.assertEqual(rep["overlap_count"], 0)
-            self.assertEqual(rep["train_distractor_count"], 10)
-            self.assertEqual(rep["eval_distractor_count"], 10)
+            self.assertEqual(rep["train_distractor_count"], 16)
+            self.assertEqual(rep["eval_distractor_count"], 12)
+            for key in ("pos_cos", "distractor_max_cos", "thr", "n_train", "n_eval", "n_dist"):
+                self.assertIn(key, rep["diagnostics"])
             self.assertGreater(
                 rep["candidate_metrics"]["heldout_top1"],
                 rep["baseline_metrics"]["heldout_top1"],
@@ -308,7 +339,7 @@ class TestNovusRSIPhase1(unittest.TestCase):
             self.assertAlmostEqual(float(r_live["route_score"]), float(sg_m["mean_pos_cos"]), delta=1e-3)
 
             # Unseen natural-language distractor must abstain in live query()
-            r_dist = bot.query(EVAL_NL_DISTRACTORS[0])
+            r_dist = bot.query(GATE_HELDOUT_DISTRACTORS[0])
             self.assertEqual(r_dist["action"], "abstain_ood", msg=str(r_dist))
 
             # Corrupted-label auto-rollback on real frozen Qwen3-1.7B L14 embeddings
@@ -321,8 +352,8 @@ class TestNovusRSIPhase1(unittest.TestCase):
                 (q, v, "Helion_GPU" if fid == "Novus_trusted" else "Novus_trusted")
                 for q, v, fid in tr_p
             ]
-            tr_dist = [bot._encode_base_key_tensor(q) for q in TRAIN_NL_DISTRACTORS]
-            ev_dist = [bot._encode_base_key_tensor(q) for q in EVAL_NL_DISTRACTORS]
+            tr_dist = [bot._encode_base_key_tensor(q) for q in TRAIN_CONE_ANCHORS]
+            ev_dist = [bot._encode_base_key_tensor(q) for q in GATE_HELDOUT_DISTRACTORS]
             proj_after, gid_after, rep_rb = run_sleep_consolidation(
                 active_projector=gen0_clone,
                 current_gen=0,
@@ -343,6 +374,88 @@ class TestNovusRSIPhase1(unittest.TestCase):
             self.assertEqual(proj_after.state_sha256(), gen0_sha)
             self.assertFalse((rb_dir / "novus_gen_1.pt").exists())
             self.assertTrue(len(rep_rb["fail_reasons"]) >= 1)
+            for key in ("pos_cos", "distractor_max_cos", "thr", "n_train", "n_eval", "n_dist"):
+                self.assertIn(key, rep_rb["diagnostics"])
+
+    def test_06_anisotropic_narrow_cone_promotion_and_rollback(self) -> None:
+        torch.manual_seed(123)
+        q_aniso, _ = torch.linalg.qr(torch.randn(64, 48, dtype=torch.float32))
+        cone = q_aniso[:, 0]
+        mems = {
+            "target_a": F.normalize(0.84 * cone + 0.54 * q_aniso[:, 1], dim=0),
+            "target_b": F.normalize(0.84 * cone + 0.54 * q_aniso[:, 2], dim=0),
+        }
+        pa_dir = q_aniso[:, 3]
+        pb_dir = q_aniso[:, 4]
+        raw_pairs = [
+            ("q_a1", F.normalize(0.82 * cone + 0.15 * q_aniso[:, 1] + 0.50 * pa_dir + 0.08 * q_aniso[:, 5], dim=0), "target_a"),
+            ("q_a2", F.normalize(0.82 * cone + 0.15 * q_aniso[:, 1] + 0.50 * pa_dir + 0.08 * q_aniso[:, 6], dim=0), "target_a"),
+            ("q_a3", F.normalize(0.82 * cone + 0.15 * q_aniso[:, 1] + 0.50 * pa_dir + 0.08 * q_aniso[:, 7], dim=0), "target_a"),
+            ("q_a4", F.normalize(0.82 * cone + 0.15 * q_aniso[:, 1] + 0.50 * pa_dir + 0.08 * q_aniso[:, 8], dim=0), "target_a"),
+            ("q_b1", F.normalize(0.82 * cone + 0.15 * q_aniso[:, 2] + 0.50 * pb_dir + 0.08 * q_aniso[:, 9], dim=0), "target_b"),
+            ("q_b2", F.normalize(0.82 * cone + 0.15 * q_aniso[:, 2] + 0.50 * pb_dir + 0.08 * q_aniso[:, 10], dim=0), "target_b"),
+            ("q_b3", F.normalize(0.82 * cone + 0.15 * q_aniso[:, 2] + 0.50 * pb_dir + 0.08 * q_aniso[:, 11], dim=0), "target_b"),
+        ]
+        tr_dist = [F.normalize(0.86 * cone + 0.51 * q_aniso[:, 12 + i], dim=0) for i in range(16)]
+        ev_dist = [F.normalize(0.86 * cone + 0.51 * q_aniso[:, 28 + i], dim=0) for i in range(12)]
+        baseline_unrelated_cos = float(torch.dot(ev_dist[0], mems["target_a"]).item())
+        self.assertGreaterEqual(baseline_unrelated_cos, 0.65)
+        self.assertLessEqual(baseline_unrelated_cos, 0.80)
+
+        tr_p, ev_p, ov = split_disjoint_pairs(raw_pairs, eval_frac=0.35, seed=42)
+        self.assertEqual(ov, 0)
+        tr_bad = [(q, v, "target_b" if f == "target_a" else "target_a") for q, v, f in tr_p]
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            gen0 = TrainableNeuralKeyProjector(d_key=64, d_hidden=128)
+            sha0 = gen0.state_sha256()
+
+            proj1, gid1, rep = run_sleep_consolidation(
+                active_projector=gen0,
+                current_gen=0,
+                mem_base_vecs=mems,
+                train_pairs=tr_p,
+                eval_pairs=ev_p,
+                train_distractors=tr_dist,
+                eval_distractors=ev_dist,
+                sim_threshold=0.60,
+                poison_block_rate=1.0,
+                base_nll_drift=0.0,
+                seed=42,
+                gen_dir=td_p,
+                evolution_log_path=td_p / "evo_aniso.jsonl",
+            )
+            self.assertEqual(rep["decision"], "PROMOTED", msg=str(rep))
+            self.assertEqual(gid1, 1)
+            self.assertEqual(rep["overlap_count"], 0)
+            self.assertLess(rep["baseline_metrics"]["distractor_abstain_rate"], 0.50)
+            self.assertGreaterEqual(rep["candidate_metrics"]["distractor_abstain_rate"], 0.90)
+            self.assertGreaterEqual(rep["candidate_metrics"]["heldout_top1"], rep["baseline_metrics"]["heldout_top1"])
+            self.assertEqual(rep["candidate_metrics"]["base_nll_drift"], 0.0)
+            self.assertNotEqual(proj1.state_sha256(), sha0)
+
+            rb_dir = td_p / "rb"
+            rb_dir.mkdir(parents=True, exist_ok=True)
+            proj_rb, gid_rb, rep_rb = run_sleep_consolidation(
+                active_projector=gen0,
+                current_gen=0,
+                mem_base_vecs=mems,
+                train_pairs=tr_bad,
+                eval_pairs=ev_p,
+                train_distractors=tr_dist,
+                eval_distractors=ev_dist,
+                sim_threshold=0.60,
+                poison_block_rate=1.0,
+                base_nll_drift=0.0,
+                seed=42,
+                gen_dir=rb_dir,
+                evolution_log_path=rb_dir / "evo_aniso_rb.jsonl",
+            )
+            self.assertEqual(rep_rb["decision"], "ROLLED_BACK", msg=str(rep_rb))
+            self.assertEqual(gid_rb, 0)
+            self.assertEqual(proj_rb.state_sha256(), sha0)
+            self.assertFalse((rb_dir / "novus_gen_1.pt").exists())
 
 
 if __name__ == "__main__":
