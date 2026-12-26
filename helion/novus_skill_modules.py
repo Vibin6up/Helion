@@ -877,6 +877,8 @@ class CompiledSkillRegistry:
 
 
 def build_default_skill_registry() -> CompiledSkillRegistry:
+    from helion.novus_gmn_domain import GMNSimplexModule
+
     reg = CompiledSkillRegistry()
     for mod in (
         PowerEnergyModule(),
@@ -885,6 +887,7 @@ def build_default_skill_registry() -> CompiledSkillRegistry:
         ClockModuloModule(),
         LinearScalingModule(),
         LoopedHanoiModule(),
+        GMNSimplexModule(),
     ):
         reg.register(mod, require_ood_pass=True)
     return reg

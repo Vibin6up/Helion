@@ -125,7 +125,7 @@ class TestNovusRSIPhase3(unittest.TestCase):
     def test_02_ood_scale_eval_float64_and_manifest(self) -> None:
         reg = build_default_skill_registry()
         mods = reg.list_modules()
-        self.assertEqual(len(mods), 6)
+        self.assertEqual(len(mods), 7)
         ood_all = reg.ood_scale_eval_all()
         self.assertEqual(ood_all["pass_rate"], 1.0, msg=str(ood_all))
 
@@ -160,7 +160,7 @@ class TestNovusRSIPhase3(unittest.TestCase):
             self.assertEqual(mode, "0o600")
             self.assertEqual(oct(stat.S_IMODE(os.stat(mp).st_mode)), "0o600")
             loaded = CompiledSkillRegistry.load_manifest(mp)
-            self.assertEqual(len(loaded["modules"]), 6)
+            self.assertEqual(len(loaded["modules"]), 7)
 
     def test_03_e2e_gen2_to_gen3_promotion_and_human_preservation(self) -> None:
         with tempfile.TemporaryDirectory() as td:

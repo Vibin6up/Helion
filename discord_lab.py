@@ -62,12 +62,16 @@ from helion.novus_rsi import (
     run_sleep_consolidation,
     split_disjoint_pairs,
 )
+from helion.novus_gmn_domain import DynamicalManifoldDomain
 from helion.novus_rsi_phase2 import (
     DEFAULT_PRACTICE_BUFFER,
+    CompositeVerifiableDomain,
+    ProceduralSkillDomain,
     evolution_file_lock,
     run_autonomous_evolution,
     run_practice_round,
 )
+from helion.novus_salience import DEFAULT_SALIENCE_PATH, SalienceLedger
 from helion.novus_skill_modules import CompiledSkillRegistry, build_default_skill_registry
 from helion.qwen_sidecar import LatentHippocampusAdapter, load_cached_qwen, make_jl_proj
 from helion.solis_bank import SolisAutoMitosisBank
@@ -290,6 +294,7 @@ class DualBackendLabBot:
         corrections_log_path: str | Path = DEFAULT_CORRECTIONS_LOG,
         evolution_log_path: str | Path = DEFAULT_EVOLUTION_LOG,
         practice_buffer_path: str | Path = DEFAULT_PRACTICE_BUFFER,
+        salience_path: str | Path | None = None,
         enable_compiled_skills: bool = True,
     ) -> None:
         if backend not in ("path_a", "path_b"):
@@ -306,6 +311,16 @@ class DualBackendLabBot:
         self.corrections_log_path = Path(corrections_log_path)
         self.evolution_log_path = Path(evolution_log_path)
         self.practice_buffer_path = Path(practice_buffer_path)
+        eff_sal_path = (
+            Path(salience_path)
+            if salience_path is not None
+            else (
+                self.gen_dir / "novus_salience.json"
+                if self.gen_dir != DEFAULT_GENERATIONS_DIR
+                else DEFAULT_SALIENCE_PATH
+            )
+        )
+        self.salience_ledger = SalienceLedger(path=eff_sal_path)
         self.current_gen: int = 0
         self.neural_projector: TrainableNeuralKeyProjector | None = None
         self._base_keys: dict[str, torch.Tensor] = {}
@@ -616,6 +631,7 @@ class DualBackendLabBot:
             taught_by=taught_by.strip(),
         )
         self._refresh_channel(ch)
+        self.salience_ledger.register_slot(fact_id)
         self._recalibrate_neural_threshold()
         return {
             "action": "write_accepted",
@@ -724,6 +740,7 @@ class DualBackendLabBot:
             ]
             ans = self._generate_qwen_chat(text, memory_context="\n".join(mem_lines), max_new=96)
             top_rec, top_sc = hits[0]
+            self.salience_ledger.record_wake_hit(top_rec.fact_id)
             return {
                 "action": "answered",
                 "mode": "memory",
@@ -744,21 +761,54 @@ class DualBackendLabBot:
         }
 
     def list_memories(self) -> dict[str, Any]:
-        items = [
-            {
-                "fact_id": r.fact_id,
-                "version": r.version,
-                "channel_id": r.channel_id,
-                "text": r.text,
-                "taught_by": r.taught_by,
-            }
-            for r in self._records.values()
-        ]
+        items = []
+        for r in self._records.values():
+            slot = self.salience_ledger.get_slot(r.fact_id)
+            items.append(
+                {
+                    "fact_id": r.fact_id,
+                    "version": r.version,
+                    "channel_id": r.channel_id,
+                    "text": r.text,
+                    "taught_by": r.taught_by,
+                    "pinned": bool(slot.pinned) if slot is not None else False,
+                    "salience": round(float(slot.salience), 2) if slot is not None else 1.0,
+                    "hits": int(slot.hits) if slot is not None else 0,
+                }
+            )
         return {
             "count": len(items),
             "items": items,
             "snapshot_sha_prefix": self._last_snapshot_sha[:12] if self._last_snapshot_sha else "none",
         }
+
+    def pin_memory(self, fact_id: str) -> bool:
+        fid = self._resolve_fact_id(fact_id)
+        if fid is None:
+            return False
+        if self.salience_ledger.get_slot(fid) is None:
+            self.salience_ledger.register_slot(fid, pinned=True)
+            return True
+        return self.salience_ledger.pin(fid)
+
+    def unpin_memory(self, fact_id: str) -> bool:
+        fid = self._resolve_fact_id(fact_id)
+        if fid is None:
+            return False
+        if self.salience_ledger.get_slot(fid) is None:
+            self.salience_ledger.register_slot(fid, pinned=False)
+            return True
+        return self.salience_ledger.unpin(fid)
+
+    def sleep_prune_salience(self) -> dict[str, Any]:
+        """Run Sleep-phase metadata salience aging + surgical forget_episode() eviction."""
+        for fid in self._records:
+            if self.salience_ledger.get_slot(fid) is None:
+                self.salience_ledger.register_slot(fid, save_now=False)
+        return self.salience_ledger.sleep_prune(
+            forget_fn=self.forget,
+            active_fact_ids=list(self._records.keys()),
+        )
 
     def run_quiz(self, n: int = 5, seed: int | None = None) -> dict[str, Any]:
         """Sample up to n stored memories + 2 unseen distractors and run strict !ask checks."""
@@ -922,6 +972,7 @@ class DualBackendLabBot:
 
         rec, sim = top_hits[0]
         ch = rec.channel_id
+        self.salience_ledger.record_wake_hit(rec.fact_id)
         # Phase 3 Track A: dispatch compiled skill module ONLY after pure neural routing selects fact_id >= thr
         if self.skill_registry is not None:
             mod = self.skill_registry.lookup(rec.fact_id)
@@ -993,6 +1044,7 @@ class DualBackendLabBot:
             self.bank._sync_channel_to_u8(removed.channel_id)
             drift = 0.0
             norm_after = 0.0
+        self.salience_ledger.remove_slot(fact_id)
         return {
             "action": "forgotten",
             "fact_id": fact_id,
@@ -1054,6 +1106,10 @@ class DualBackendLabBot:
         self._label_counter = int(payload.get("label_counter", 0))
         self._snapshot_path = p
         self._last_snapshot_sha = sha
+        for fid in self._records:
+            if self.salience_ledger.get_slot(fid) is None:
+                self.salience_ledger.register_slot(fid, pinned=True, save_now=False)
+        self.salience_ledger.save()
         if self.backend == "path_b" and self.key_encoder_name == "neural_rsi" and self.neural_projector is not None:
             self._base_keys.clear()
             self._reproject_all_records()
@@ -1172,6 +1228,7 @@ class DualBackendLabBot:
         # Verify poison block gate on live AM-Sentry
         poison_ok = not self.sentry.screen_write(np.ones(64) / 8.0, label=7, trust_tier=TrustTier.PUBLIC, salience=9.0).allowed
         with evolution_file_lock(self.gen_dir / ".novus_evolve.lock"):
+            self.sleep_prune_salience()
             new_proj, new_gen, report = run_sleep_consolidation(
                 active_projector=self.neural_projector,
                 current_gen=self.current_gen,
@@ -1196,10 +1253,16 @@ class DualBackendLabBot:
                 self._recalibrate_neural_threshold()
         return report
 
-    def practice_round(self, n_tasks: int = 8, seed: int | None = None) -> dict[str, Any]:
-        """Run Phase 2 autonomous verifiable practice round (no projector weight updates)."""
+    def practice_round(
+        self,
+        n_tasks: int = 8,
+        seed: int | None = None,
+        domain: Any | None = None,
+    ) -> dict[str, Any]:
+        """Run Phase 2/4 autonomous verifiable practice round (no projector weight updates)."""
         return run_practice_round(
             self,
+            domain=domain,
             n_tasks=n_tasks,
             seed=seed,
             practice_buffer_path=self.practice_buffer_path,
@@ -1210,10 +1273,16 @@ class DualBackendLabBot:
         n_practice: int = 8,
         n_eval: int = 8,
         seed: int | None = None,
+        domain: Any | None = None,
+        multi_domain: bool = False,
     ) -> dict[str, Any]:
-        """Run Phase 2 autonomous evolution cycle through the Dual Shadow Gate."""
+        """Run Phase 2/3/4 autonomous evolution cycle through the Dual Shadow Gate."""
+        eff_dom = domain
+        if eff_dom is None and multi_domain:
+            eff_dom = CompositeVerifiableDomain([ProceduralSkillDomain(), DynamicalManifoldDomain()])
         return run_autonomous_evolution(
             self,
+            domain=eff_dom,
             n_practice=n_practice,
             n_eval=n_eval,
             seed=seed,
@@ -1365,6 +1434,9 @@ class CommandHandler:
             return f"{res['reply']}\n{footer}"
 
         if cmd == "!memories":
+            if tier < TrustTier.TRUSTED_TEACHER:
+                self._log(cmd, tier, author_id, {"action": "teacher_only", "latency_ms": 0.0})
+                return "Denied: `!memories` is restricted to OWNER and TRUSTED_TEACHER."
             info = self.bot.list_memories()
             self._log(cmd, tier, author_id, {"action": "memories", "latency_ms": 0.0})
             if info["count"] == 0:
@@ -1372,8 +1444,31 @@ class CommandHandler:
             lines = [f"Active memories (count={info['count']}, snap=`{info['snapshot_sha_prefix']}`):"]
             for it in info["items"]:
                 prev = it["text"] if len(it["text"]) <= 80 else it["text"][:77] + "..."
-                lines.append(f"- `{it['fact_id']}` (v{it['version']}, ch={it['channel_id']}): {prev}")
+                tag = ""
+                if "pinned" in it:
+                    tag = " [PIN]" if it["pinned"] else f" [sal={float(it.get('salience', 1.0)):.2f}]"
+                lines.append(f"- `{it['fact_id']}` (v{it['version']}, ch={it['channel_id']}){tag}: {prev}")
             return "\n".join(lines)
+
+        if cmd == "!pin":
+            if tier < TrustTier.TRUSTED_TEACHER:
+                self._log(cmd, tier, author_id, {"action": "teacher_only", "latency_ms": 0.0})
+                return "Denied: `!pin` is restricted to OWNER and TRUSTED_TEACHER."
+            if not arg:
+                return "Usage: `!pin <fact_id>`"
+            ok = self.bot.pin_memory(arg)
+            self._log(cmd, tier, author_id, {"action": "pin" if ok else "not_found", "latency_ms": 0.0})
+            return f"Pinned `{arg}` (exempt from Sleep salience decay)." if ok else f"Record not found: `{arg}`."
+
+        if cmd == "!unpin":
+            if tier < TrustTier.TRUSTED_TEACHER:
+                self._log(cmd, tier, author_id, {"action": "teacher_only", "latency_ms": 0.0})
+                return "Denied: `!unpin` is restricted to OWNER and TRUSTED_TEACHER."
+            if not arg:
+                return "Usage: `!unpin <fact_id>`"
+            ok = self.bot.unpin_memory(arg)
+            self._log(cmd, tier, author_id, {"action": "unpin" if ok else "not_found", "latency_ms": 0.0})
+            return f"Unpinned `{arg}` (eligible for Sleep salience aging)." if ok else f"Record not found: `{arg}`."
 
         if cmd == "!quiz":
             n_q = 5
@@ -1458,7 +1553,7 @@ class CommandHandler:
             if tier < TrustTier.TRUSTED_TEACHER:
                 self._log(cmd, tier, author_id, {"action": "teacher_only", "latency_ms": 0.0})
                 return "Denied: `!evolve` is restricted to OWNER and TRUSTED_TEACHER."
-            rep = self.bot.autonomous_evolve()
+            rep = self.bot.autonomous_evolve(multi_domain=True) if hasattr(self.bot, "_compiled_skills_promoted") else self.bot.autonomous_evolve()
             self._log(cmd, tier, author_id, {"action": rep.get("decision", rep.get("action", "evolve")), "latency_ms": 0.0})
             if rep.get("decision") == "PROMOTED":
                 if hasattr(self.bot, "snapshot"):

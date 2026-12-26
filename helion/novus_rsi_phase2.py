@@ -121,6 +121,72 @@ class VerifiableDomain(ABC):
         return []
 
 
+class CompositeVerifiableDomain(VerifiableDomain):
+    """Combines multiple VerifiableDomains (e.g., ProceduralSkillDomain + DynamicalManifoldDomain)."""
+
+    def __init__(self, domains: Sequence[VerifiableDomain]) -> None:
+        if not domains:
+            raise ValueError("CompositeVerifiableDomain requires at least one domain")
+        self.domains = list(domains)
+        self.name = "+".join(d.name for d in self.domains)
+        self._by_name = {d.name: d for d in self.domains}
+        self._by_fid: dict[str, VerifiableDomain] = {}
+        for d in self.domains:
+            for fid in d.rule_cards():
+                self._by_fid[fid] = d
+        self.assert_template_disjointness()
+
+    def rule_cards(self) -> dict[str, str]:
+        cards: dict[str, str] = {}
+        for d in self.domains:
+            cards.update(d.rule_cards())
+        return cards
+
+    def assert_template_disjointness(self) -> None:
+        for d in self.domains:
+            d.assert_template_disjointness()
+
+    def sample_problems(self, split: str, n: int, seed: int | None = None) -> list[VerifiableProblem]:
+        total_n = max(1, int(n))
+        base_cards = [max(1, len(d.rule_cards())) for d in self.domains]
+        probs: list[VerifiableProblem] = []
+        remaining = total_n
+        # Allocate proportionally, ensuring every sub-domain gets at least 1 problem when total_n >= len(domains)
+        counts = [1 if total_n >= len(self.domains) else 0 for _ in self.domains]
+        remaining -= sum(counts)
+        total_w = sum(base_cards)
+        for idx, w in enumerate(base_cards):
+            if remaining <= 0:
+                break
+            share = min(remaining, int(round(remaining * (w / float(total_w))))) if idx < len(self.domains) - 1 else remaining
+            counts[idx] += share
+            remaining -= share
+        if remaining > 0:
+            counts[0] += remaining
+        for i, (d, c) in enumerate(zip(self.domains, counts)):
+            if c > 0:
+                sub_seed = None if seed is None else (int(seed) + 313 * i)
+                probs.extend(d.sample_problems(split, c, seed=sub_seed))
+        return probs
+
+    def verify(self, problem: VerifiableProblem, model_answer: str) -> tuple[bool, str]:
+        dom = self._by_name.get(problem.domain) or self._by_fid.get(problem.target_fact_id)
+        if dom is None:
+            return False, problem.expected_text
+        return dom.verify(problem, model_answer)
+
+    def ood_scale_eval(
+        self,
+        scale_factors: tuple[int, ...] = (2, 4),
+        n_per_scale: int = 5,
+        seed: int = 101,
+    ) -> list[VerifiableProblem]:
+        out: list[VerifiableProblem] = []
+        for i, d in enumerate(self.domains):
+            out.extend(d.ood_scale_eval(scale_factors=scale_factors, n_per_scale=n_per_scale, seed=seed + 97 * i))
+        return out
+
+
 def _fmt_num(val: float) -> str:
     if abs(val - round(val)) < 1e-9:
         return str(int(round(val)))
@@ -697,6 +763,10 @@ def run_autonomous_evolution(
                         },
                     )
 
+        salience_summary: dict[str, Any] | None = None
+        if hasattr(bot, "sleep_prune_salience"):
+            salience_summary = bot.sleep_prune_salience()
+
         mem_base: dict[str, Tensor] = {}
         for fid, rec in bot._records.items():
             if fid not in bot._base_keys:
@@ -907,6 +977,7 @@ def run_autonomous_evolution(
             "ood_scale_pass_rate": ood_scale_pass_rate,
             "compiled_skills_promoted": bool(promoted and eff_reg is not None),
             "compiled_modules": compiled_mod_ids,
+            "salience_prune": salience_summary,
             "human_metrics": {"base": base_human, "cand": cand_human},
             "baseline_metrics": base_ver,
             "candidate_metrics": cand_ver,

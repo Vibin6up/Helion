@@ -241,7 +241,14 @@ def calibrate_cone_threshold(
     m_proj = projector(m_raw)
     a_proj = projector(a_raw)
     tr_max = float((a_proj @ m_proj.T).max().item())
-    return round(float(min(ceil, max(floor, max(tr_max + margin, floor)))), 4)
+    # Evolved projectors that already repelled TRAIN_CONE_ANCHORS need a crisp margin for unseen distractors
+    if float(projector.gate.detach().abs().item()) > 1e-6:
+        eff_margin = max(float(margin), 0.14)
+        eff_floor = max(float(floor), 0.48)
+    else:
+        eff_margin = float(margin)
+        eff_floor = float(floor)
+    return round(float(min(ceil, max(eff_floor, max(tr_max + eff_margin, eff_floor)))), 4)
 
 
 def discover_latest_generation(gen_dir: str | Path) -> tuple[int, Path | None]:
@@ -549,6 +556,8 @@ def train_projector_candidate(
                         2.0 * tr_m["heldout_recall_at_thresh"]
                         + 1.0 * tr_m["heldout_top1"]
                         + 2.0 * tr_m["distractor_abstain_rate"]
+                        + 0.35 * tr_m["mean_pos_cos"]
+                        - 0.25 * tr_m["distractor_max_cos"]
                         - 0.15 * disp
                     )
                     if sel > best_score:
