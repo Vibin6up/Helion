@@ -76,6 +76,7 @@ from helion.novus_rsi_phase2 import (
     run_autonomous_evolution,
     run_practice_round,
 )
+from helion.novus_s2_loop import S2LoopVerifiableDomain
 from helion.novus_salience import DEFAULT_SALIENCE_PATH, SalienceLedger
 from helion.novus_skill_modules import (
     CompiledSkillRegistry,
@@ -85,6 +86,7 @@ from helion.novus_skill_modules import (
 from helion.novus_skill_synth import (
     DEFAULT_SYNTH_SKILLS_PATH,
     SYNTHESIS_SPECS,
+    SynthesisVerifiableDomain,
     run_skill_synthesis_cycle,
 )
 from helion.novus_tree_planner import UnifiedSearchTree
@@ -1347,11 +1349,33 @@ class DualBackendLabBot:
         seed: int | None = None,
         domain: Any | None = None,
         multi_domain: bool = False,
+        optimizer_mode: str | None = None,
     ) -> dict[str, Any]:
-        """Run Phase 2/3/4 autonomous evolution cycle through the Dual Shadow Gate."""
+        """Run Phase 2/3/4/6 autonomous evolution cycle through the Dual Shadow Gate."""
         eff_dom = domain
+        eff_opt = optimizer_mode
         if eff_dom is None and multi_domain:
-            eff_dom = CompositeVerifiableDomain([ProceduralSkillDomain(), DynamicalManifoldDomain()])
+            doms: list[Any] = [ProceduralSkillDomain(), DynamicalManifoldDomain()]
+            has_s2_skill = (
+                self.skill_registry is not None
+                and self.skill_registry.lookup("skill_s2_loop") is not None
+            )
+            if has_s2_skill:
+                doms.append(S2LoopVerifiableDomain())
+            active_synth = (
+                [
+                    m["fact_id"]
+                    for m in self.skill_registry.list_modules()
+                    if m.get("origin") == "synthesized" and m["fact_id"] in SYNTHESIS_SPECS
+                ]
+                if self.skill_registry is not None
+                else []
+            )
+            if active_synth:
+                doms.append(SynthesisVerifiableDomain(active_synth))
+            eff_dom = CompositeVerifiableDomain(doms)
+            if eff_opt is None and (has_s2_skill or active_synth):
+                eff_opt = "metric_polar"
         return run_autonomous_evolution(
             self,
             domain=eff_dom,
@@ -1359,6 +1383,7 @@ class DualBackendLabBot:
             n_eval=n_eval,
             seed=seed,
             practice_buffer_path=self.practice_buffer_path,
+            optimizer_mode=(eff_opt or "adamw"),
         )
 
     def lineage_summary(self) -> str:
