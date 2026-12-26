@@ -111,6 +111,15 @@ class VerifiableDomain(ABC):
     def verify(self, problem: VerifiableProblem, model_answer: str) -> tuple[bool, str]:
         """Deterministic oracle check returning (passed, expected_text). Never uses eval()."""
 
+    def ood_scale_eval(
+        self,
+        scale_factors: tuple[int, ...] = (2, 4),
+        n_per_scale: int = 5,
+        seed: int = 101,
+    ) -> list[VerifiableProblem]:
+        """Optional 2x-4x larger OOD evaluation problems using strictly disjoint eval phrasings."""
+        return []
+
 
 def _fmt_num(val: float) -> str:
     if abs(val - round(val)) < 1e-9:
@@ -359,6 +368,78 @@ class ProceduralSkillDomain(VerifiableDomain):
         tol = max(problem.abs_tol, problem.rel_tol * abs(problem.expected_value))
         return (abs(val - problem.expected_value) <= tol), problem.expected_text
 
+    def ood_scale_eval(
+        self,
+        scale_factors: tuple[int, ...] = (2, 4),
+        n_per_scale: int = 5,
+        seed: int = 101,
+    ) -> list[VerifiableProblem]:
+        """Generate 2x-4x scaled held-out eval problems strictly using disjoint eval templates."""
+        rng = np.random.default_rng(seed)
+        families = list(self._RULE_CARDS.keys())
+        probs: list[VerifiableProblem] = []
+        idx = 0
+        for sf in scale_factors:
+            scale = int(sf)
+            for k in range(max(1, int(n_per_scale))):
+                fam = families[k % len(families)]
+                tmpl_pool = self._EVAL_TEMPLATES[fam]
+                tmpl = tmpl_pool[int(rng.integers(0, len(tmpl_pool)))]
+                tag = f"{fam}_ood_{scale}x_{idx}"
+                if fam == "skill_power_energy":
+                    w = int(rng.choice([500, 750, 1000, 1200, 1500])) * scale
+                    h = int(rng.integers(4, 15)) * scale
+                    val = (w * h) / 1000.0
+                    q = tmpl.format(w=w, h=h)
+                    unit = "kwh"
+                    exp_txt = f"{_fmt_num(val)} kWh"
+                elif fam == "skill_binary_storage":
+                    g = int(rng.integers(32, 128)) * scale
+                    val = float(g * 1024)
+                    q = tmpl.format(g=g)
+                    unit = "mib"
+                    exp_txt = f"{_fmt_num(val)} MiB"
+                elif fam == "skill_latency_throughput":
+                    ms = int(rng.choice([250, 400, 500, 1000])) * scale
+                    val = 1000.0 / float(ms)
+                    q = tmpl.format(ms=ms)
+                    unit = "ops/sec"
+                    exp_txt = f"{_fmt_num(val)} ops/sec"
+                elif fam == "skill_clock_modulo":
+                    s = int(rng.integers(0, 24))
+                    e = int(rng.integers(80, 120)) * scale
+                    val = float((s + e) % 24)
+                    q = tmpl.format(s=s, e=e)
+                    unit = "hour"
+                    exp_txt = _fmt_num(val)
+                else:
+                    b = int(rng.integers(5, 20)) * scale
+                    unit_cost = int(rng.integers(4, 25))
+                    c = b * unit_cost
+                    mult = int(rng.integers(3, 9)) * scale
+                    n = b * mult
+                    val = float(c * mult)
+                    q = tmpl.format(b=b, c=c, n=n)
+                    unit = ""
+                    exp_txt = _fmt_num(val)
+                probs.append(
+                    VerifiableProblem(
+                        domain=self.name,
+                        family=fam,
+                        task_id=tag,
+                        split="eval",
+                        target_fact_id=fam,
+                        question=q,
+                        expected_value=val,
+                        expected_text=exp_txt,
+                        unit=unit,
+                        abs_tol=1e-2,
+                        rel_tol=0.0,
+                    )
+                )
+                idx += 1
+        return probs
+
 
 def ensure_skill_cards(bot: Any, domain: VerifiableDomain) -> list[str]:
     """Idempotently seed missing skill_* rule cards via AM-Sentry-checked bot.teach()."""
@@ -442,38 +523,59 @@ def _evaluate_verifiable_e2e(
     problems: Sequence[VerifiableProblem],
     sim_threshold: float,
     domain: VerifiableDomain,
-) -> float:
-    """Evaluate end-to-end grounded answer pass rate for an isolated candidate projector."""
+    skill_registry: Any | None = None,
+) -> tuple[float, float | None]:
+    """Evaluate end-to-end answer pass rate for an isolated candidate projector.
+
+    When skill_registry is supplied and top-1 neural routing selects a registered fact_id above
+    sim_threshold, executes the compiled module directly (falling back to grounded Qwen only if
+    the module returns None). Returns (overall_pass_rate, compiled_hit_pass_rate_or_None).
+    """
     if not problems or not mem_base:
-        return 0.0
+        return 0.0, None
     projector.eval()
     dev = next(projector.parameters()).device
     fids = list(mem_base.keys())
     m_raw = torch.stack([mem_base[f].to(device=dev, dtype=torch.float32) for f in fids], dim=0)
     m_proj = projector(m_raw)
     passed = 0
+    comp_passed = 0
+    comp_total = 0
     for prob in problems:
         q_base = bot._encode_base_key_tensor(prob.question).to(device=dev, dtype=torch.float32)
         q_proj = projector(q_base.unsqueeze(0))[0]
         sims = m_proj @ q_proj
         order = torch.argsort(sims, descending=True).tolist()
         hits = [(fids[i], float(sims[i].item())) for i in order[:3] if float(sims[i].item()) >= sim_threshold]
+        used_compiled = False
         if not hits:
             reply = "I don't know yet."
         else:
-            if len(hits) == 1:
+            top_fid = hits[0][0]
+            mod = skill_registry.lookup(top_fid) if skill_registry is not None else None
+            sres = mod.run(prob.question) if mod is not None else None
+            if sres is not None:
+                used_compiled = True
+                reply = sres.answer
+            elif len(hits) == 1:
                 r0 = bot._records[hits[0][0]]
                 ctx = f"[taught_by={r0.taught_by}] {r0.text}" if r0.taught_by else r0.text
+                reply = bot._generate_qwen_grounded(ctx, prob.question, max_new=48)
             else:
                 ctx = "\n".join(
                     "- " + (f"[taught_by={bot._records[fid].taught_by}] " if bot._records[fid].taught_by else "")
                     + bot._records[fid].text
                     for fid, _ in hits
                 )
-            reply = bot._generate_qwen_grounded(ctx, prob.question, max_new=48)
+                reply = bot._generate_qwen_grounded(ctx, prob.question, max_new=48)
         ok, _ = domain.verify(prob, reply)
         passed += int(ok)
-    return round(passed / max(len(problems), 1), 4)
+        if used_compiled:
+            comp_total += 1
+            comp_passed += int(ok)
+    overall = round(passed / max(len(problems), 1), 4)
+    comp_rate = round(comp_passed / comp_total, 4) if comp_total > 0 else None
+    return overall, comp_rate
 
 
 def check_dual_shadow_gate(
@@ -484,8 +586,11 @@ def check_dual_shadow_gate(
     base_human: dict[str, float] | None = None,
     cand_human: dict[str, float] | None = None,
     has_human_eval: bool = False,
+    ood_scale_pass_rate: float | None = None,
+    compiled_hit_pass_rate: float | None = None,
+    require_compiled_exact: bool = False,
 ) -> tuple[bool, list[str]]:
-    """Dual Shadow Gate: (1) unseen verifiable gain, (2) human non-regression, (3) safety/cone."""
+    """Dual Shadow Gate: (1) unseen verifiable gain, (2) human non-regression, (3) safety/cone + Phase 3 OOD."""
     reasons: list[str] = []
 
     # 1. Unseen verifiable gain (zero regression on retrieval or pass rate, strict gain on >=1)
@@ -511,6 +616,14 @@ def check_dual_shadow_gate(
             f"rec@thr {base_ver['heldout_recall_at_thresh']:.3f}->{cand_ver['heldout_recall_at_thresh']:.3f}, "
             f"pass {base_pass_rate:.3f}->{cand_pass_rate:.3f})"
         )
+
+    # 1b. Phase 3 compiled-module & 2x-4x OOD scale exactness invariants
+    if ood_scale_pass_rate is not None and ood_scale_pass_rate < 1.0 - 1e-6:
+        reasons.append(f"ood_scale_below_100pct ({ood_scale_pass_rate:.3f} < 1.000)")
+    if compiled_hit_pass_rate is not None and compiled_hit_pass_rate < 1.0 - 1e-6:
+        reasons.append(f"compiled_module_exec_below_100pct ({compiled_hit_pass_rate:.3f} < 1.000)")
+    if require_compiled_exact and cand_pass_rate < 1.0 - 1e-6:
+        reasons.append(f"compiled_ver_pass_below_100pct ({cand_pass_rate:.3f} < 1.000)")
 
     # 2. Human memory non-regression
     if has_human_eval and base_human is not None and cand_human is not None:
@@ -546,8 +659,9 @@ def run_autonomous_evolution(
     steps: int | None = None,
     lr: float = 6e-3,
     train_override_pairs: Sequence[tuple[str, Tensor, str]] | None = None,
+    skill_registry: Any | None = None,
 ) -> dict[str, Any]:
-    """Autonomous Phase 2 evolve cycle: practice -> clone -> train -> Dual Shadow Gate -> promote/rollback."""
+    """Autonomous Phase 2/3 evolve cycle: practice -> clone -> train -> Dual Shadow Gate -> promote/rollback."""
     if bot.backend != "path_b" or bot.key_encoder_name != "neural_rsi" or bot.neural_projector is None:
         return {"action": "evolve_skipped", "reason": "requires --backend path_b --key-encoder neural_rsi"}
     dom = domain or ProceduralSkillDomain()
@@ -660,12 +774,16 @@ def run_autonomous_evolution(
         active_proj = bot.neural_projector
         active_sha = active_proj.state_sha256()
         current_gen = int(bot.current_gen)
+        eff_reg = skill_registry if skill_registry is not None else getattr(bot, "skill_registry", None)
+        base_reg = eff_reg if bool(getattr(bot, "_compiled_skills_promoted", False)) else None
 
         base_ver = evaluate_shadow_gate(
             active_proj, mem_base, ver_eval_pairs, ev_dist,
             sim_threshold=eff_thr, poison_block_rate=p_rate, base_nll_drift=0.0,
         )
-        base_pass = _evaluate_verifiable_e2e(bot, active_proj, mem_base, eval_probs, eff_thr, dom)
+        base_pass, _ = _evaluate_verifiable_e2e(
+            bot, active_proj, mem_base, eval_probs, eff_thr, dom, skill_registry=base_reg
+        )
         base_human = (
             evaluate_shadow_gate(
                 active_proj, mem_base, human_eval, ev_dist,
@@ -692,7 +810,9 @@ def run_autonomous_evolution(
             cand, mem_base, ver_eval_pairs, ev_dist,
             sim_threshold=eff_thr, poison_block_rate=p_rate, base_nll_drift=0.0,
         )
-        cand_pass = _evaluate_verifiable_e2e(bot, cand, mem_base, eval_probs, eff_thr, dom)
+        cand_pass, cand_comp_rate = _evaluate_verifiable_e2e(
+            bot, cand, mem_base, eval_probs, eff_thr, dom, skill_registry=eff_reg
+        )
         cand_human = (
             evaluate_shadow_gate(
                 cand, mem_base, human_eval, ev_dist,
@@ -702,6 +822,22 @@ def run_autonomous_evolution(
             else None
         )
 
+        ood_scale_pass_rate: float | None = None
+        compiled_mod_ids: list[str] = []
+        if eff_reg is not None:
+            reg_ood = eff_reg.ood_scale_eval_all()
+            dom_ood_probs = dom.ood_scale_eval(scale_factors=(2, 4), n_per_scale=5, seed=(101 if seed is None else int(seed) + 503))
+            dom_ood_ok = 0
+            for p_ood in dom_ood_probs:
+                mod = eff_reg.lookup(p_ood.target_fact_id)
+                sres = mod.run(p_ood.question) if mod is not None else None
+                ok_ood, _ = dom.verify(p_ood, sres.answer if sres is not None else "")
+                dom_ood_ok += int(ok_ood)
+            total_ood = int(reg_ood["total"]) + len(dom_ood_probs)
+            passed_ood = int(reg_ood["passed"]) + dom_ood_ok
+            ood_scale_pass_rate = round(passed_ood / max(total_ood, 1), 4)
+            compiled_mod_ids = [m["module_id"] for m in eff_reg.list_modules()]
+
         promoted, fail_reasons = check_dual_shadow_gate(
             base_ver=base_ver,
             cand_ver=cand_ver,
@@ -710,6 +846,9 @@ def run_autonomous_evolution(
             base_human=base_human,
             cand_human=cand_human,
             has_human_eval=bool(human_eval),
+            ood_scale_pass_rate=ood_scale_pass_rate,
+            compiled_hit_pass_rate=cand_comp_rate,
+            require_compiled_exact=False,
         )
 
         saved_path: str | None = None
@@ -719,22 +858,24 @@ def run_autonomous_evolution(
         if promoted:
             new_gen = current_gen + 1
             dest = Path(bot.gen_dir) / f"novus_gen_{new_gen}.pt"
-            _, saved_mode = cand.save_generation(
-                dest,
-                gen_id=new_gen,
-                meta={
-                    "mode": "phase2_autonomous",
-                    "domain": dom.name,
-                    "from_gen": current_gen,
-                    "parent_sha256": active_sha,
-                    "baseline_metrics": base_ver,
-                    "candidate_metrics": cand_ver,
-                    "verifiable_pass_rate": {"base": base_pass, "cand": cand_pass},
-                    "human_metrics": {"base": base_human, "cand": cand_human},
-                    "sim_threshold": round(float(eff_thr), 4),
-                    "selected_step": best_step,
-                },
-            )
+            meta_payload: dict[str, Any] = {
+                "mode": "phase2_autonomous",
+                "domain": dom.name,
+                "from_gen": current_gen,
+                "parent_sha256": active_sha,
+                "baseline_metrics": base_ver,
+                "candidate_metrics": cand_ver,
+                "verifiable_pass_rate": {"base": base_pass, "cand": cand_pass},
+                "human_metrics": {"base": base_human, "cand": cand_human},
+                "sim_threshold": round(float(eff_thr), 4),
+                "selected_step": best_step,
+            }
+            if eff_reg is not None:
+                meta_payload["compiled_skills_promoted"] = True
+                meta_payload["ood_scale_pass_rate"] = ood_scale_pass_rate
+                meta_payload["compiled_modules"] = compiled_mod_ids
+                bot._compiled_skills_promoted = True
+            _, saved_mode = cand.save_generation(dest, gen_id=new_gen, meta=meta_payload)
             saved_path = str(dest)
             bot.neural_projector = cand
             bot.current_gen = new_gen
@@ -762,6 +903,10 @@ def run_autonomous_evolution(
             "eval_count": len(ver_eval_pairs),
             "human_eval_count": len(human_eval),
             "verifiable_pass_rate": {"base": base_pass, "cand": cand_pass},
+            "compiled_hit_pass_rate": cand_comp_rate,
+            "ood_scale_pass_rate": ood_scale_pass_rate,
+            "compiled_skills_promoted": bool(promoted and eff_reg is not None),
+            "compiled_modules": compiled_mod_ids,
             "human_metrics": {"base": base_human, "cand": cand_human},
             "baseline_metrics": base_ver,
             "candidate_metrics": cand_ver,

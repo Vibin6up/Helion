@@ -68,6 +68,7 @@ from helion.novus_rsi_phase2 import (
     run_autonomous_evolution,
     run_practice_round,
 )
+from helion.novus_skill_modules import CompiledSkillRegistry, build_default_skill_registry
 from helion.qwen_sidecar import LatentHippocampusAdapter, load_cached_qwen, make_jl_proj
 from helion.solis_bank import SolisAutoMitosisBank
 
@@ -289,6 +290,7 @@ class DualBackendLabBot:
         corrections_log_path: str | Path = DEFAULT_CORRECTIONS_LOG,
         evolution_log_path: str | Path = DEFAULT_EVOLUTION_LOG,
         practice_buffer_path: str | Path = DEFAULT_PRACTICE_BUFFER,
+        enable_compiled_skills: bool = True,
     ) -> None:
         if backend not in ("path_a", "path_b"):
             raise ValueError(f"Unknown backend: {backend!r}")
@@ -309,6 +311,12 @@ class DualBackendLabBot:
         self._base_keys: dict[str, torch.Tensor] = {}
         self._sim_threshold_override: float | None = float(sim_threshold) if sim_threshold is not None else None
         self._train_cone_anchor_vecs: list[torch.Tensor] = []
+        self._compiled_skills_promoted: bool = False
+        self.skill_registry: CompiledSkillRegistry | None = (
+            build_default_skill_registry()
+            if (backend == "path_b" and key_encoder == "neural_rsi" and enable_compiled_skills)
+            else None
+        )
         self.sim_threshold = (
             float(sim_threshold)
             if sim_threshold is not None
@@ -517,13 +525,15 @@ class DualBackendLabBot:
                     mu = torch.stack(self._train_cone_anchor_vecs, dim=0).mean(dim=0)
                     latest_gid, latest_path = discover_latest_generation(self.gen_dir)
                     if latest_path is not None:
-                        proj, gid, _ = TrainableNeuralKeyProjector.load_generation(latest_path, device=self.device)
+                        proj, gid, meta = TrainableNeuralKeyProjector.load_generation(latest_path, device=self.device)
                         self.neural_projector = proj
                         self.current_gen = gid
+                        self._compiled_skills_promoted = bool(meta.get("compiled_skills_promoted", False))
                     else:
                         self.neural_projector = TrainableNeuralKeyProjector(d_key=64, d_hidden=128).to(device=self.device)
                         self.neural_projector.eval()
                         self.current_gen = 0
+                        self._compiled_skills_promoted = False
                     if float(self.neural_projector.cone_mean.detach().abs().max().item()) == 0.0:
                         self.neural_projector.set_cone_mean(mu)
 
@@ -912,6 +922,25 @@ class DualBackendLabBot:
 
         rec, sim = top_hits[0]
         ch = rec.channel_id
+        # Phase 3 Track A: dispatch compiled skill module ONLY after pure neural routing selects fact_id >= thr
+        if self.skill_registry is not None:
+            mod = self.skill_registry.lookup(rec.fact_id)
+            if mod is not None:
+                sres = mod.run(text)
+                if sres is not None:
+                    return {
+                        "action": "answered",
+                        "fact_id": rec.fact_id,
+                        "fact_ids": [r.fact_id for r, _ in top_hits],
+                        "channel_id": ch,
+                        "route_score": round(float(sim), 4),
+                        "pred_label": rec.label,
+                        "module_id": sres.module_id,
+                        "loops": sres.loops,
+                        "dtype": sres.dtype,
+                        "reply": sres.answer,
+                        "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                    }
         if len(top_hits) == 1:
             ctx_txt = f"[taught_by={rec.taught_by}] {rec.text}" if rec.taught_by else rec.text
         else:
@@ -1196,6 +1225,12 @@ class DualBackendLabBot:
         sha = self.neural_projector.state_sha256() if self.neural_projector is not None else ""
         return format_generation_lineage(self.evolution_log_path, self.current_gen, sha)
 
+    def skills_summary(self) -> str:
+        """Format registered Phase 3 compiled skill modules and OOD gate status."""
+        if self.skill_registry is None:
+            return "Compiled skills disabled on this backend."
+        return self.skill_registry.format_skills_summary()
+
     def status_summary(self) -> str:
         snap_info = f"{self._snapshot_path} ({oct(stat.S_IMODE(os.stat(self._snapshot_path).st_mode))})" if self._snapshot_path and self._snapshot_path.exists() else "none"
         return (
@@ -1361,16 +1396,23 @@ class CommandHandler:
                 return "Usage: `!ask <question>`"
             res = self.bot.query(arg)
             self._log(cmd, tier, author_id, res)
-            hit_part = (
-                f"hit={res['fact_id']} | "
-                if res.get("action") == "answered" and res.get("fact_id")
-                else ""
-            )
-            footer = (
-                f"`[{self.bot.backend} | {self.bot.key_encoder_name} | "
-                f"{hit_part}route={res.get('route_score', 0.0):.3f} | ch={res.get('channel_id', -1)} | "
-                f"{res.get('latency_ms', 0.0):.1f} ms]`"
-            )
+            if res.get("action") == "answered" and res.get("module_id"):
+                footer = (
+                    f"`[{self.bot.backend} | {self.bot.key_encoder_name} | "
+                    f"hit={res['fact_id']} | mod={res['module_id']} | loops={res.get('loops', 1)} | "
+                    f"route={res.get('route_score', 0.0):.3f} | {res.get('latency_ms', 0.0):.1f} ms]`"
+                )
+            else:
+                hit_part = (
+                    f"hit={res['fact_id']} | "
+                    if res.get("action") == "answered" and res.get("fact_id")
+                    else ""
+                )
+                footer = (
+                    f"`[{self.bot.backend} | {self.bot.key_encoder_name} | "
+                    f"{hit_part}route={res.get('route_score', 0.0):.3f} | ch={res.get('channel_id', -1)} | "
+                    f"{res.get('latency_ms', 0.0):.1f} ms]`"
+                )
             return f"{res['reply']}\n{footer}"
 
         if cmd == "!correct":
@@ -1432,12 +1474,14 @@ class CommandHandler:
                     if hm.get("base") is not None and hm.get("cand") is not None
                     else "n/a"
                 )
+                ood_val = rep.get("ood_scale_pass_rate")
+                ood_part = f" | ood `{float(ood_val):.2f}`" if ood_val is not None else ""
                 return (
                     f"PROMOTED `gen_{rep['from_gen']} -> gen_{rep['to_gen']}` | "
                     f"ver_pass `{float(vp.get('base', 0.0)):.2f}->{float(vp.get('cand', 0.0)):.2f}` | "
                     f"ver_top1 `{bm['heldout_top1']:.2f}->{cm['heldout_top1']:.2f}` | "
                     f"human_top1 `{h_str}` | "
-                    f"abs `{cm['distractor_abstain_rate']:.2f}` | drift `{cm['base_nll_drift']:.2e}`"
+                    f"abs `{cm['distractor_abstain_rate']:.2f}`{ood_part} | drift `{cm['base_nll_drift']:.2e}`"
                 )
             if rep.get("decision") == "ROLLED_BACK":
                 reasons = "; ".join(rep.get("fail_reasons", []))
@@ -1450,6 +1494,13 @@ class CommandHandler:
                 return "Denied: `!lineage` is restricted to OWNER and TRUSTED_TEACHER."
             self._log(cmd, tier, author_id, {"action": "lineage", "latency_ms": 0.0})
             return self.bot.lineage_summary()
+
+        if cmd == "!skills":
+            if tier < TrustTier.TRUSTED_TEACHER:
+                self._log(cmd, tier, author_id, {"action": "teacher_only", "latency_ms": 0.0})
+                return "Denied: `!skills` is restricted to OWNER and TRUSTED_TEACHER."
+            self._log(cmd, tier, author_id, {"action": "skills", "latency_ms": 0.0})
+            return self.bot.skills_summary()
 
         if cmd == "!sleep":
             if tier != TrustTier.OWNER:
