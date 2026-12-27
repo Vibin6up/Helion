@@ -150,11 +150,11 @@ class TestNovusRSIPhase7(unittest.TestCase):
                 v = np.zeros(64, dtype=np.float64)
                 v[0] = 1.0
                 v[1] = 0.05 * i
-                tracker.record_gap(f"secret_private_query_{i}", v, domain="verifiable", nearest_slot_id="slot_a", nearest_slot_cos=0.30)
+                tracker.record_gap(f"private_sample_query_{i}", v, domain="verifiable", nearest_slot_id="slot_a", nearest_slot_cos=0.30)
             self.assertEqual(oct(stat.S_IMODE(os.stat(gp).st_mode)), "0o600")
             self.assertEqual(tracker.count(), 6)  # ring-buffer cap enforced
             raw_text = gp.read_text(encoding="utf-8")
-            self.assertNotIn("secret_private_query", raw_text)
+            self.assertNotIn("private_sample_query", raw_text)
 
             # 3. Pure spinor clustering: 0 false proposals on already-mastered cone, detects outside cone
             cl_engine = GeometricGapClusterer(min_cluster_size=2, coherence_threshold=0.70, mastered_cone_threshold=0.72)
@@ -438,6 +438,107 @@ class TestNovusRSIPhase7(unittest.TestCase):
             rb = handler.handle_message(42, 1, "!sleep") or ""
             self.assertIn("ROLLED BACK", rb)
             self.assertIn("RESET_SEED", rb)
+
+    def test_07_power_energy_dimensional_unit_guard_fail_closed(self) -> None:
+        from helion.novus_skill_modules import PowerEnergyModule
+
+        mod = PowerEnergyModule()
+        # Reject thermal / bare-number / electrical / circuit units (never emit 4.5 kWh!)
+        bad_queries = [
+            "Calculate the thermal energy in joules to heat 5 kg of aluminum (specific heat 900 J/(kg*K)) by 25 K.",
+            "What is 5 and 900?",
+            "Compute power for 12 V across 4 ohms.",
+            "An RC circuit with 100 ohms and 0.02 F at 2 s.",
+            "Raise temperature by 25 K over 2 hours.",
+            "Heat 3 kilograms with 400 joules.",
+        ]
+        for bq in bad_queries:
+            self.assertIsNone(mod.extract_operands(bq), msg=f"Should reject: {bq}")
+            self.assertIsNone(mod.run(bq), msg=f"Should return None: {bq}")
+
+        # Accept explicit power (W / kW) + duration (h / min / s)
+        r_wh = mod.run("250 W for 4 hours")
+        self.assertIsNotNone(r_wh)
+        assert r_wh is not None
+        self.assertAlmostEqual(r_wh.value, 1.0, places=6)
+
+        r_kwm = mod.run("2 kW for 30 min")
+        self.assertIsNotNone(r_kwm)
+        assert r_kwm is not None
+        self.assertAlmostEqual(r_kwm.value, 1.0, places=6)
+
+        r_ws = mod.run("3600 W for 1800 s")
+        self.assertIsNotNone(r_ws)
+        assert r_ws is not None
+        self.assertAlmostEqual(r_ws.value, 1.8, places=6)
+
+        # End-to-end temp copy of live gen_6 fails closed to abstain_ood
+        live_gen6 = Path("logs/novus_gen_6.pt")
+        if live_gen6.exists():
+            with tempfile.TemporaryDirectory() as td:
+                bot = self._make_temp_gen6_bot(Path(td))
+                q_al = "Calculate the thermal energy in joules to heat 5 kg of aluminum (specific heat 900 J/(kg*K)) by 25 K."
+                res = bot.query(q_al)
+                self.assertEqual(res["action"], "abstain_ood", msg=str(res))
+                self.assertNotIn("4.5 kWh", str(res.get("reply", "")))
+
+    def test_08_live_ask_plan_abstain_records_gap_and_triggers_sleep_dry(self) -> None:
+        live_gen6 = Path("logs/novus_gen_6.pt")
+        if not live_gen6.exists():
+            self.skipTest("live logs/novus_gen_6.pt not present")
+        sha_before = _sha12_state(live_gen6)
+
+        cfg = LiveBotConfig(
+            token="placeholder-tok",
+            channel_id=42,
+            owner_user_id=1,
+            trusted_teacher_ids=frozenset({2}),
+        )
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            bot = self._make_temp_gen6_bot(tdp)
+            handler = CommandHandler(bot, cfg, snapshot_path=tdp / "helion_lab_state.pt", session_log_path=tdp / "sess.jsonl")
+
+            # 1. Two live !ask queries for heat capacity must abstain (never 4.5 kWh) and log sanitized gaps
+            r1 = handler.handle_message(
+                42, 1,
+                "!ask Calculate the thermal energy in joules to heat 5 kg of aluminum (specific heat 900 J/(kg*K)) by 25 K.",
+            ) or ""
+            r2 = handler.handle_message(
+                42, 1,
+                "!ask Compute thermal energy Q in J to heat 3 kg of copper with specific heat 400 J/(kg*K) by 20 K.",
+            ) or ""
+            self.assertIn("I don't know yet.", r1)
+            self.assertNotIn("4.5 kWh", r1)
+            self.assertIn("I don't know yet.", r2)
+
+            self.assertTrue(bot.gap_buffer_path.exists())
+            self.assertEqual(oct(stat.S_IMODE(os.stat(bot.gap_buffer_path).st_mode)), "0o600")
+            raw_gap = bot.gap_buffer_path.read_text(encoding="utf-8").lower()
+            self.assertNotIn("aluminum", raw_gap)
+            self.assertNotIn("copper", raw_gap)
+            tracker = AbstainGapTracker(bot.gap_buffer_path)
+            self.assertGreaterEqual(tracker.count(), 2)
+
+            # 2. Abstained !plan also records sanitized gap to the exact same tracker path
+            cnt_before_plan = tracker.count()
+            rp = handler.handle_message(42, 1, "!plan If Orion-9 runs for 4 hours across 30 days, how many kWh?") or ""
+            self.assertIn("I don't know yet.", rp)
+            self.assertEqual(tracker.count(), cnt_before_plan + 1)
+
+            # 3. !gaps detects outside_cone cluster and proposes skill_heat_capacity
+            rg = handler.handle_message(42, 1, "!gaps") or ""
+            self.assertIn("outside_cone=`1`", rg, msg=rg)
+            self.assertIn("skill_heat_capacity", rg, msg=rg)
+
+            # 4. !sleep dry triggers autonomous synthesis + adversarial audit without touching live gen_6
+            rd = handler.handle_message(42, 1, "!sleep dry") or ""
+            self.assertIn("DRY-RUN Sleep", rd, msg=rd)
+            self.assertIn("gap=`skill_heat_capacity`", rd, msg=rd)
+            self.assertIn("PROMOTED", rd, msg=rd)
+            self.assertIn("live checkpoint untouched", rd, msg=rd)
+
+        self.assertEqual(_sha12_state(live_gen6), sha_before)
 
 
 if __name__ == "__main__":

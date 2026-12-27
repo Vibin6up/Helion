@@ -1057,6 +1057,7 @@ class DualBackendLabBot:
             return {
                 "action": "abstain_ood",
                 "reason": reason,
+                "nearest_fact_id": best_rec.fact_id if best_rec is not None else "",
                 "reply": "I don't know yet.",
                 "route_score": round(float(max(best_sim, 0.0)), 4),
                 "channel_id": best_ch,
@@ -1065,7 +1066,7 @@ class DualBackendLabBot:
 
         rec, sim = top_hits[0]
         ch = rec.channel_id
-        # Fail-closed guard: if top-1 is a skill card whose operands were incomplete and multi-hop found no fact, abstain
+        # Fail-closed guard: if top-1 is a skill card whose operands/units were rejected and multi-hop found no fact, abstain
         if (
             self.skill_registry is not None
             and rec.fact_id.startswith("skill_")
@@ -1074,7 +1075,8 @@ class DualBackendLabBot:
         ):
             return {
                 "action": "abstain_ood",
-                "reason": "multihop_missing_fact",
+                "reason": "unit_guard_or_missing_operands",
+                "nearest_fact_id": rec.fact_id,
                 "reply": "I don't know yet.",
                 "route_score": round(float(sim), 4),
                 "channel_id": ch,
@@ -1425,6 +1427,49 @@ class DualBackendLabBot:
             f"unmastered=`{len(info['unmastered_specs'])}` | next_proposal={prop_str}"
         )
 
+    @torch.no_grad()
+    def record_abstain_gap(
+        self,
+        query_text: str,
+        res: Mapping[str, Any],
+        *,
+        domain: str = "live_ask",
+    ) -> Any | None:
+        """Record sanitized abstention event (sha256 signature + unit spinor vector, never raw text)."""
+        if (
+            self.backend != "path_b"
+            or self.key_encoder_name != "neural_rsi"
+            or self.neural_projector is None
+            or res.get("action") != "abstain_ood"
+            or res.get("reason") == "structured_attack_filter"
+        ):
+            return None
+        dev = next(self.neural_projector.parameters()).device
+        q_base = self._encode_base_key_tensor(query_text).to(device=dev, dtype=torch.float32)
+        q_proj = self.neural_projector(q_base.unsqueeze(0))[0]
+        nearest_id = str(res.get("nearest_fact_id") or "")
+        nearest_cos = float(res.get("route_score", 0.0))
+        if not nearest_id and self._records:
+            fids = list(self._records.keys())
+            bks = []
+            for fid in fids:
+                if fid not in self._base_keys:
+                    self._base_keys[fid] = self._encode_base_key_tensor(self._records[fid].text).detach().clone()
+                bks.append(self._base_keys[fid].to(device=dev, dtype=torch.float32))
+            m_proj = self.neural_projector(torch.stack(bks, dim=0))
+            sims = m_proj @ q_proj
+            best_i = int(torch.argmax(sims).item())
+            nearest_id = fids[best_i]
+            nearest_cos = float(sims[best_i].item())
+        tracker = AbstainGapTracker(self.gap_buffer_path)
+        return tracker.record(
+            query_text,
+            q_proj,
+            domain=domain,
+            nearest_slot_id=nearest_id,
+            nearest_slot_cos=nearest_cos,
+        )
+
     def run_sleep_cycle(
         self,
         *,
@@ -1441,6 +1486,7 @@ class DualBackendLabBot:
                 device=self.device,
                 seed=seed,
                 n_practice=n_practice,
+                synth_backend=synth_backend,
                 enable_gap_synthesis=enable_gap_synthesis,
             )
         cycle = NovusSleepCycle(receipts_path=self.sleep_receipts_path)
@@ -1699,6 +1745,8 @@ class CommandHandler:
             if not arg:
                 return "Usage: `!ask <question>`"
             res = self.bot.query(arg)
+            if res.get("action") == "abstain_ood" and hasattr(self.bot, "record_abstain_gap"):
+                self.bot.record_abstain_gap(arg, res, domain="live_ask")
             self._log(cmd, tier, author_id, res)
             if res.get("action") == "answered" and (int(res.get("hops", 1)) >= 3 or "tree_nodes" in res) and res.get("chain"):
                 chain_str = "->".join(str(x) for x in res["chain"])
@@ -1829,6 +1877,8 @@ class CommandHandler:
             if not arg:
                 return "Usage: `!plan <question>`"
             res = self.bot.plan_query(arg)
+            if res.get("action") == "abstain_ood" and hasattr(self.bot, "record_abstain_gap"):
+                self.bot.record_abstain_gap(arg, res, domain="live_plan")
             self._log(cmd, tier, author_id, res)
             if res.get("action") == "answered" and res.get("chain"):
                 chain_str = "->".join(str(x) for x in res["chain"])

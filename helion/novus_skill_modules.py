@@ -35,7 +35,20 @@ HANOI_RULE_CARD: str = (
 _NUM_RE = re.compile(r"[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")
 _CLOCK_HM_RE = re.compile(r"\b(\d{1,2}):00\b")
 _HYPHEN_ID_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9]*-\d+\b")
-_INCOMPAT_POWER_RE = re.compile(r"\b(?:gib|gibibytes?|mib|ms|milliseconds?|mhz|volts?|ohms?|mbps|gb)\b", re.I)
+_INCOMPAT_POWER_RE = re.compile(
+    r"(?:j/\(?kg[*·/\s]*k\)?|\b(?:kg|kilograms?|joules?|specific\s+heat|kelvin|ohms?|Ω|farads?|"
+    r"gib|gibibytes?|mib|ms|milliseconds?|mhz|volts?|mbps|gb)\b)",
+    re.I,
+)
+_INCOMPAT_KELVIN_RE = re.compile(r"(?:^|[\s\d(\[/])K\b")
+_POWER_UNIT_RE = re.compile(
+    r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(kw|kilowatts?|w|watts?)\b",
+    re.I,
+)
+_DURATION_UNIT_RE = re.compile(
+    r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(hours?|hrs?|hr|h|minutes?|mins?|min|seconds?|secs?|sec|s)\b",
+    re.I,
+)
 _INCOMPAT_STORAGE_RE = re.compile(r"\b(?:watts?|kwh|hours?|hrs?|ms|milliseconds?|mhz|volts?|ohms?|mbps)\b", re.I)
 _INCOMPAT_LATENCY_RE = re.compile(r"\b(?:watts?|kwh|hours?|hrs?|gib|gibibytes?|mib|mhz|volts?|ohms?)\b", re.I)
 
@@ -130,16 +143,24 @@ class PowerEnergyModule(CompiledSkillModule):
 
     def extract_operands(self, question: str) -> dict[str, Any] | None:
         cleaned = _HYPHEN_ID_RE.sub(" ", question)
-        w_m = re.search(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:w|watts?)\b", cleaned, re.I)
-        h_m = re.search(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:h|hr|hrs|hours?)\b", cleaned, re.I)
-        if w_m and h_m:
-            return {"w": _parse_float(w_m.group(1)), "h": _parse_float(h_m.group(1))}
-        if _INCOMPAT_POWER_RE.search(cleaned):
+        # Reject incompatible thermal/electrical/circuit/storage units first (fail closed)
+        if _INCOMPAT_POWER_RE.search(cleaned) or _INCOMPAT_KELVIN_RE.search(cleaned):
             return None
-        nums = [_parse_float(x) for x in _NUM_RE.findall(cleaned)]
-        if len(nums) < 2:
+        # Require explicit power (W/kW) AND duration (h/hr/hour/min/s) units — never bare numbers
+        w_m = _POWER_UNIT_RE.search(cleaned)
+        h_m = _DURATION_UNIT_RE.search(cleaned)
+        if not (w_m and h_m):
             return None
-        return {"w": nums[0], "h": nums[1]}
+        w_val = _parse_float(w_m.group(1))
+        if w_m.group(2).lower().startswith("k"):
+            w_val *= 1000.0
+        h_val = _parse_float(h_m.group(1))
+        d_unit = h_m.group(2).lower()
+        if d_unit.startswith("m"):
+            h_val /= 60.0
+        elif d_unit.startswith("s"):
+            h_val /= 3600.0
+        return {"w": w_val, "h": h_val}
 
     def step(
         self,

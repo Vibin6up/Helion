@@ -151,6 +151,24 @@ class AbstainGapTracker:
         self._write_events(events)
         return ev
 
+    def record(
+        self,
+        query_text: str,
+        query_vector: Any,
+        *,
+        domain: str = "verifiable",
+        nearest_slot_id: str = "",
+        nearest_slot_cos: float = 0.0,
+    ) -> GapEvent:
+        """Alias for record_gap()."""
+        return self.record_gap(
+            query_text,
+            query_vector,
+            domain=domain,
+            nearest_slot_id=nearest_slot_id,
+            nearest_slot_cos=nearest_slot_cos,
+        )
+
     def mark_resolved(self, task_signatures: Sequence[str]) -> int:
         sig_set = set(task_signatures)
         if not sig_set:

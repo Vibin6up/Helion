@@ -417,6 +417,7 @@ class NovusSleepCycle:
         seed: int = 42,
         n_practice: int = 8,
         n_eval: int = 8,
+        synth_backend: Any | None = None,
         enable_gap_synthesis: bool = True,
     ) -> dict[str, Any]:
         """Run a full sleep cycle on an isolated temp copy of live logs (zero live mutation)."""
@@ -466,6 +467,7 @@ class NovusSleepCycle:
                 n_practice=n_practice,
                 n_eval=n_eval,
                 seed=seed,
+                synth_backend=synth_backend,
                 enable_gap_synthesis=enable_gap_synthesis,
             )
             rep["dry_run"] = True
