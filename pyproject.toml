@@ -7,6 +7,7 @@ name = "helion"
 version = "0.1.0"
 description = "Fused SMEM-resident looped spinor core & Solis mitotic growth"
 readme = "README.md"
+license = { file = "LICENSE" }
 requires-python = ">=3.10"
 dependencies = [
     "torch>=2.2",

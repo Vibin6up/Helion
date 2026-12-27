@@ -162,3 +162,7 @@ Phases 6, 7, and 8 introduce **100% clean-room original Python/NumPy/PyTorch imp
 ### Special Shoutout & Attribution (Phase 9)
 
 Huge shoutout to **`@tomdcore` (Tomás Correia)** and **[Toolbloxindex/OpenStriker](https://github.com/Toolbloxindex/OpenStriker)** (`MIT` License) for pioneering the **negative mutation self-testing**, **dual-mode `-O` replay & process-group isolation**, and **bounded trust-boundary supervisor** patterns that conceptually inspired Helion's 100% clean-room Phase 9 hardening modules (`helion/novus_oracle_mutation.py`, `helion/novus_hardened_sandbox.py`, and `helion/novus_supervisor.py`). No external source code or assets were copied.
+
+## License
+
+Licensed under the Apache License, Version 2.0 — see [LICENSE](LICENSE).
