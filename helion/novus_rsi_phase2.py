@@ -721,6 +721,7 @@ def check_dual_shadow_gate(
     ood_scale_pass_rate: float | None = None,
     compiled_hit_pass_rate: float | None = None,
     require_compiled_exact: bool = False,
+    has_new_certified_skill: bool = False,
 ) -> tuple[bool, list[str]]:
     """Dual Shadow Gate: (1) unseen verifiable gain, (2) human non-regression, (3) safety/cone + Phase 3 OOD."""
     reasons: list[str] = []
@@ -736,6 +737,15 @@ def check_dual_shadow_gate(
         or cand_ver["heldout_recall_at_thresh"] > base_ver["heldout_recall_at_thresh"] + 1e-6
         or cand_pass_rate > base_pass_rate + 1e-6
     )
+    if (
+        not ver_gain
+        and has_new_certified_skill
+        and cand_ver["heldout_top1"] >= 1.0 - 1e-6
+        and cand_ver["heldout_recall_at_thresh"] >= 1.0 - 1e-6
+        and cand_pass_rate >= 1.0 - 1e-6
+        and float(cand_ver.get("mean_pos_cos", 0.0)) > float(base_ver.get("mean_pos_cos", 0.0)) + 1e-4
+    ):
+        ver_gain = True
     if not ver_no_reg:
         reasons.append(
             f"ver_regressed (top1 {base_ver['heldout_top1']:.3f}->{cand_ver['heldout_top1']:.3f}, "
@@ -999,7 +1009,12 @@ def run_autonomous_evolution(
         active_sha = active_proj.state_sha256()
         current_gen = int(bot.current_gen)
         eff_reg = skill_registry if skill_registry is not None else getattr(bot, "skill_registry", None)
-        base_reg = eff_reg if bool(getattr(bot, "_compiled_skills_promoted", False)) else None
+        base_reg = getattr(bot, "skill_registry", None) if bool(getattr(bot, "_compiled_skills_promoted", False)) else None
+        has_new_certified_skill = bool(
+            eff_reg is not None
+            and base_reg is not None
+            and len(eff_reg.list_modules()) > len(base_reg.list_modules())
+        )
 
         base_ver = evaluate_shadow_gate(
             active_proj, mem_base, ver_eval_pairs, ev_dist,
@@ -1121,6 +1136,7 @@ def run_autonomous_evolution(
             ood_scale_pass_rate=ood_scale_pass_rate,
             compiled_hit_pass_rate=cand_comp_rate,
             require_compiled_exact=False,
+            has_new_certified_skill=has_new_certified_skill,
         )
 
         saved_path: str | None = None

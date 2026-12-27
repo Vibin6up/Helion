@@ -424,10 +424,19 @@ class AutonomousCurriculumEngine:
         clusters = self.clusterer.cluster(events, existing_skill_anchors=anchors)
         unmastered = [sp.spec_id for sp in self.catalog.unmastered_specs(getattr(bot, "skill_registry", None))]
         proposal = self.propose_next_skill(bot, tracker, existing_skill_anchors=anchors)
+        outside = [c for c in clusters if c.outside_existing_cones]
+        pending_induction = bool(outside and proposal is None)
         return {
             "unresolved_events": len(events),
             "cluster_count": len(clusters),
-            "outside_cone_clusters": sum(1 for c in clusters if c.outside_existing_cones),
+            "outside_cone_clusters": len(outside),
             "unmastered_specs": unmastered,
             "next_proposal": asdict(proposal) if proposal is not None else None,
+            "pending_induction": pending_induction,
+            "pending_clusters": [
+                {"cluster_id": c.cluster_id, "size": c.size, "coherence": c.coherence, "max_existing_skill_cos": c.max_existing_skill_cos}
+                for c in outside
+            ]
+            if pending_induction
+            else [],
         }

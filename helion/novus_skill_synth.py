@@ -23,7 +23,7 @@ import subprocess
 import sys
 import tempfile
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Sequence
@@ -268,6 +268,7 @@ class SkillSpec:
     oracle: Callable[[dict[str, Any]], float]
     sample_operands: Callable[[np.random.Generator, int], dict[str, Any]]
     format_prompt_kwargs: Callable[[dict[str, Any]], dict[str, Any]]
+    input_units: dict[str, str] = field(default_factory=dict)
 
     def format_answer(self, val: float) -> str:
         s = _fmt_num(val)
@@ -426,6 +427,7 @@ SYNTHESIS_SPECS: dict[str, SkillSpec] = {
             "r": float(int(rng.choice([4, 6, 8, 12, 24])) * sc),
         },
         format_prompt_kwargs=lambda ops: {"v": _fmt_num(ops["v"]), "r": _fmt_num(ops["r"])},
+        input_units={"v": "V", "r": "ohm"},
     ),
     "skill_bandwidth_transfer": SkillSpec(
         spec_id="skill_bandwidth_transfer",
@@ -457,6 +459,7 @@ SYNTHESIS_SPECS: dict[str, SkillSpec] = {
             "rate_mbps": float(int(rng.choice([100, 200, 400, 500, 800, 1000])) * sc),
         },
         format_prompt_kwargs=lambda ops: {"size_gb": _fmt_num(ops["size_gb"]), "rate_mbps": _fmt_num(ops["rate_mbps"])},
+        input_units={"size_gb": "GB", "rate_mbps": "Mbps"},
     ),
     "skill_rc_time_constant": SkillSpec(
         spec_id="skill_rc_time_constant",
@@ -490,6 +493,7 @@ SYNTHESIS_SPECS: dict[str, SkillSpec] = {
             "c": _fmt_num(ops["c"]),
             "t": _fmt_num(ops["t"]),
         },
+        input_units={"v0": "V", "r": "ohm", "c": "F", "t": "s"},
     ),
     "skill_heat_capacity": SkillSpec(
         spec_id="skill_heat_capacity",
@@ -526,6 +530,7 @@ SYNTHESIS_SPECS: dict[str, SkillSpec] = {
             "c": _fmt_num(ops["c"]),
             "dt": _fmt_num(ops["dt"]),
         },
+        input_units={"m": "kg", "c": "J/(kg*K)", "dt": "K"},
     ),
 }
 
@@ -562,6 +567,8 @@ class SynthesizedSkillModule(CompiledSkillModule):
         self.audit_certificate = dict(audit_certificate) if audit_certificate is not None else None
         self.module_id = spec.module_id
         self.fact_id = spec.spec_id
+        self.input_units = dict(getattr(spec, "input_units", {}) or {})
+        self.output_unit = str(getattr(spec, "output_unit", getattr(spec, "unit", "")) or "")
         self.weight_count = len(source_code.encode("utf-8"))
 
     def extract_operands(self, question: str) -> dict[str, Any] | None:

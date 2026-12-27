@@ -118,6 +118,12 @@ class TestNovusRSIPhase7(unittest.TestCase):
             src = Path("logs") / name
             if src.exists():
                 shutil.copy2(src, td_p / name)
+        # Isolate temp gen_6 state to pre-gen_7 (before skill_heat_capacity was promoted live)
+        syn_tmp = td_p / "novus_synthesized_skills.json"
+        if syn_tmp.exists():
+            syn_d = json.loads(syn_tmp.read_text(encoding="utf-8"))
+            syn_d["skills"] = [s for s in syn_d.get("skills", []) if s.get("spec_id") != "skill_heat_capacity"]
+            syn_tmp.write_text(json.dumps(syn_d, indent=2) + "\n", encoding="utf-8")
         device = "cuda" if torch.cuda.is_available() else "cpu"
         bot = DualBackendLabBot(
             backend="path_b",
@@ -131,6 +137,8 @@ class TestNovusRSIPhase7(unittest.TestCase):
             synthesized_skills_path=td_p / "novus_synthesized_skills.json",
         )
         bot.load_snapshot(td_p / "helion_lab_state.pt")
+        if "skill_heat_capacity" in bot._records:
+            bot.forget("skill_heat_capacity")
         return bot
 
     def test_01_geometric_gap_discovery_and_curriculum(self) -> None:

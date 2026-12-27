@@ -182,6 +182,15 @@ class NovusSleepCycle:
                 base_doms.append(S2LoopVerifiableDomain())
             if active_synth:
                 base_doms.append(SynthesisVerifiableDomain(active_synth))
+            active_ind = (
+                [m.spec for m in bot.skill_registry.iter_induced()]
+                if bot.skill_registry is not None and hasattr(bot.skill_registry, "iter_induced")
+                else []
+            )
+            if active_ind:
+                from helion.novus_skill_induction import InducedVerifiableDomain
+
+                base_doms.append(InducedVerifiableDomain(active_ind))
             practice_dom = CompositeVerifiableDomain(base_doms)
 
             practice_rep = run_practice_round(
@@ -192,8 +201,12 @@ class NovusSleepCycle:
                 practice_buffer_path=bot.practice_buffer_path,
             )
             gaps_logged = 0
+            aci_cal = getattr(bot, "aci_calibrator", None)
             for row in practice_rep.get("records", []):
-                if not row.get("passed", False):
+                passed_row = bool(row.get("passed", False))
+                if aci_cal is not None:
+                    aci_cal.update(not passed_row)
+                if not passed_row:
                     qv = _project_text_vec(bot, str(row["question"]))
                     tracker.record_gap(
                         str(row["question"]),
@@ -401,6 +414,9 @@ class NovusSleepCycle:
                     "next_seed": lb_action.next_seed,
                     "message": lb_action.message,
                 },
+                "aci": bot.aci_calibrator.summary(base_tau=float(bot.sim_threshold))
+                if getattr(bot, "aci_calibrator", None) is not None
+                else None,
                 "elapsed_s": round(time.perf_counter() - t0, 2),
             }
             mode = _append_receipt(self.receipts_path, receipt)
@@ -431,6 +447,8 @@ class NovusSleepCycle:
                 "helion_lab_corrections.jsonl",
                 "novus_evolution.jsonl",
                 "novus_synthesized_skills.json",
+                "novus_induced_skills.json",
+                "novus_aci_state.json",
                 "novus_salience.json",
                 "novus_practice_buffer.jsonl",
                 "novus_gap_buffer.jsonl",

@@ -47,7 +47,7 @@ def _domain_cluster_for(fact_id: str, skill_registry: Any = None) -> str:
         return "dynamical_gmn"
     if skill_registry is not None:
         mod = skill_registry.lookup(fact_id)
-        if mod is not None and getattr(mod, "origin", "builtin") == "synthesized":
+        if mod is not None and getattr(mod, "origin", "builtin") in ("synthesized", "induced"):
             return "synthesized_skills"
     return "quant_skills"
 
@@ -244,7 +244,26 @@ class UnifiedSearchTree:
             for fid, sc in c_scores[:3]:
                 _consider_fact(fid, sc, prem, rem)
 
+        def _try_dynamic() -> dict[str, Any] | None:
+            from helion.novus_dynamic_compose import DynamicSkillGraph
+
+            return DynamicSkillGraph(skill_registry).plan_dynamic(
+                question=question,
+                sim_threshold=sim_threshold,
+                records_text=records_text,
+                records_channel=records_channel,
+                micro_keys=micro_keys,
+                vscore_fn=_vscore,
+                root_vec=q_vec,
+                root_scores=root_scores,
+                root_macros=root_macros,
+                max_hops=cap_hops,
+            )
+
         if not fact_candidates:
+            dyn_res = _try_dynamic()
+            if dyn_res is not None:
+                return dyn_res
             pruned_here += 1
             self.total_pruned += 1
             return None
@@ -299,7 +318,7 @@ class UnifiedSearchTree:
                     skill1_cands[fid] = (sc, gq)
 
         if not skill1_cands:
-            return None
+            return _try_dynamic()
 
         chosen_s1 = None
         for s1_fid, (s2, best_gq) in sorted(skill1_cands.items(), key=lambda kv: kv[1][0], reverse=True):
@@ -323,7 +342,7 @@ class UnifiedSearchTree:
                 break
 
         if chosen_s1 is None:
-            return None
+            return _try_dynamic()
 
         s1_fid, s2, sr1 = chosen_s1
         spinor.update(

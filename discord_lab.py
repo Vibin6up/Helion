@@ -76,6 +76,10 @@ from helion.novus_rsi_phase2 import (
     run_autonomous_evolution,
     run_practice_round,
 )
+from helion.novus_aci_calibration import (
+    DEFAULT_ACI_STATE_PATH,
+    AdaptiveConformalCalibrator,
+)
 from helion.novus_adversarial_audit import DEFAULT_LOOP_BREAKER_PATH
 from helion.novus_gap_discovery import (
     DEFAULT_GAP_BUFFER_PATH,
@@ -83,6 +87,12 @@ from helion.novus_gap_discovery import (
     AutonomousCurriculumEngine,
 )
 from helion.novus_s2_loop import S2LoopVerifiableDomain
+from helion.novus_skill_induction import (
+    DEFAULT_INDUCED_SKILLS_PATH,
+    InducedVerifiableDomain,
+    SkillInductionEngine,
+    parse_induce_command,
+)
 from helion.novus_sleep_cycle import DEFAULT_SLEEP_RECEIPTS_PATH, NovusSleepCycle
 from helion.novus_salience import DEFAULT_SALIENCE_PATH, SalienceLedger
 from helion.novus_skill_modules import (
@@ -340,10 +350,15 @@ class DualBackendLabBot:
             self.gap_buffer_path = self.gen_dir / "novus_gap_buffer.jsonl"
             self.sleep_receipts_path = self.gen_dir / "novus_sleep_receipts.jsonl"
             self.loop_breaker_path = self.gen_dir / "novus_loop_breaker.json"
+            self.induced_skills_path = self.gen_dir / "novus_induced_skills.json"
+            self.aci_state_path = self.gen_dir / "novus_aci_state.json"
         else:
             self.gap_buffer_path = DEFAULT_GAP_BUFFER_PATH
             self.sleep_receipts_path = DEFAULT_SLEEP_RECEIPTS_PATH
             self.loop_breaker_path = DEFAULT_LOOP_BREAKER_PATH
+            self.induced_skills_path = DEFAULT_INDUCED_SKILLS_PATH
+            self.aci_state_path = DEFAULT_ACI_STATE_PATH
+        self.aci_calibrator = AdaptiveConformalCalibrator(path=self.aci_state_path)
         eff_sal_path = (
             Path(salience_path)
             if salience_path is not None
@@ -381,6 +396,11 @@ class DualBackendLabBot:
                 self.skill_registry.load_synthesized(self.synthesized_skills_path, require_ood_pass=True)
             except Exception as exc:
                 print(f"[warn] failed to load synthesized skills from {self.synthesized_skills_path}: {exc}")
+        if self.skill_registry is not None and self.induced_skills_path.exists():
+            try:
+                self.skill_registry.load_induced(self.induced_skills_path, require_ood_pass=True, require_audit_cert=True)
+            except Exception as exc:
+                print(f"[warn] failed to load induced skills from {self.induced_skills_path}: {exc}")
         self.multihop_reasoner: MultiHopReasoner | None = (
             MultiHopReasoner(max_hops=3) if self.skill_registry is not None else None
         )
@@ -1390,8 +1410,15 @@ class DualBackendLabBot:
             )
             if active_synth:
                 doms.append(SynthesisVerifiableDomain(active_synth))
+            active_ind = (
+                [m.spec for m in self.skill_registry.iter_induced()]
+                if self.skill_registry is not None and hasattr(self.skill_registry, "iter_induced")
+                else []
+            )
+            if active_ind:
+                doms.append(InducedVerifiableDomain(active_ind))
             eff_dom = CompositeVerifiableDomain(doms)
-            if eff_opt is None and (has_s2_skill or active_synth):
+            if eff_opt is None and (has_s2_skill or active_synth or active_ind):
                 eff_opt = "metric_polar"
         return run_autonomous_evolution(
             self,
@@ -1419,6 +1446,8 @@ class DualBackendLabBot:
                 f"`{nxt['spec_id']}` (cluster={nxt['cluster_size']}, "
                 f"coh={nxt['coherence']:.2f}, cos={nxt['match_cosine']:.2f})"
             )
+        elif info.get("pending_induction"):
+            prop_str = "`PENDING_INDUCTION` (uncataloged outside_cone cluster; use `!induce`)"
         else:
             prop_str = "none"
         return (
@@ -1426,6 +1455,31 @@ class DualBackendLabBot:
             f"clusters=`{info['cluster_count']}` (outside_cone=`{info['outside_cone_clusters']}`) | "
             f"unmastered=`{len(info['unmastered_specs'])}` | next_proposal={prop_str}"
         )
+
+    def induce_skill(
+        self,
+        spec_id: str,
+        formula: str,
+        input_units: dict[str, str],
+        output_unit: str,
+        reference_anchors: list[dict[str, Any]],
+        *,
+        seed: int = 42,
+    ) -> dict[str, Any]:
+        """Run Phase 8 Pillar 8A spec-free skill induction + audit + Dual Shadow Gate."""
+        return SkillInductionEngine().induce_and_promote(
+            self,
+            spec_id=spec_id,
+            formula=formula,
+            input_units=input_units,
+            output_unit=output_unit,
+            reference_anchors=reference_anchors,
+            seed=seed,
+        )
+
+    def cal_summary(self) -> str:
+        """Read-only Phase 8 Pillar 8B online ACI calibration readout."""
+        return self.aci_calibrator.format_cal_summary(base_tau=float(self.sim_threshold))
 
     @torch.no_grad()
     def record_abstain_gap(
@@ -1956,6 +2010,36 @@ class CommandHandler:
             self._log(cmd, tier, author_id, {"action": "gaps", "latency_ms": 0.0})
             return self.bot.gaps_summary()
 
+        if cmd == "!cal":
+            if tier < TrustTier.TRUSTED_TEACHER:
+                self._log(cmd, tier, author_id, {"action": "teacher_only", "latency_ms": 0.0})
+                return "Denied: `!cal` is restricted to OWNER and TRUSTED_TEACHER."
+            self._log(cmd, tier, author_id, {"action": "cal", "latency_ms": 0.0})
+            return self.bot.cal_summary()
+
+        if cmd == "!induce":
+            if tier != TrustTier.OWNER:
+                self._log(cmd, tier, author_id, {"action": "owner_only", "latency_ms": 0.0})
+                return "Denied: `!induce` is OWNER-only."
+            try:
+                parsed = parse_induce_command(arg)
+            except ValueError as exc:
+                return str(exc)
+            rep = self.bot.induce_skill(**parsed)
+            self._log(cmd, tier, author_id, {"action": rep.get("decision", "induce"), "latency_ms": 0.0})
+            if rep.get("decision") == "PROMOTED":
+                if hasattr(self.bot, "snapshot"):
+                    self.bot.snapshot(self.snapshot_path)
+                cm = rep.get("candidate_metrics") or {}
+                return (
+                    f"INDUCED & PROMOTED `{rep['spec_id']}` (`gen_{rep['from_gen']} -> gen_{rep['to_gen']}`) | "
+                    f"mod=`{rep.get('module_id')}` | ood=`{float(rep.get('ood_scale_pass_rate', 0.0)):.2f}` | "
+                    f"abs=`{float(cm.get('distractor_abstain_rate', 0.0)):.2f}` | "
+                    f"drift=`{float(cm.get('base_nll_drift', 0.0)):.2e}`"
+                )
+            reasons = "; ".join(rep.get("fail_reasons", []))
+            return f"ROLLED BACK `{rep.get('spec_id', parsed['spec_id'])}` ({rep.get('stage', 'audit')}): {reasons}"
+
         if cmd == "!sleep":
             sub = arg.strip().lower()
             if sub == "dry":
@@ -2318,7 +2402,7 @@ def run_live_bot(
         raw_content = getattr(message, "clean_content", None) or message.content
         author_name = getattr(message.author, "display_name", None) or getattr(message.author, "name", None)
         head = raw_content.strip().split(maxsplit=1)[0].lower() if raw_content.strip() else ""
-        if head in ("!sleep", "!practice", "!evolve", "!synthesize", "!opt_bench"):
+        if head in ("!sleep", "!practice", "!evolve", "!synthesize", "!opt_bench", "!induce"):
             async with rsi_lock:
                 reply = await asyncio.to_thread(
                     handler.handle_message,

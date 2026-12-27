@@ -195,6 +195,11 @@ class TestNovusRSIPhase4(unittest.TestCase):
                 salience_path=td_p / "novus_salience.json",
             )
             bot.load_snapshot(td_p / "helion_lab_state.pt")
+            for post_fid in ("skill_s2_loop", "skill_heat_capacity"):
+                if post_fid in bot._records:
+                    bot.forget(post_fid)
+                    bot._base_keys.pop(post_fid, None)
+            bot._recalibrate_neural_threshold()
             self.assertEqual(bot.current_gen, 3)
 
             rep = bot.autonomous_evolve(n_practice=12, n_eval=12, seed=42, multi_domain=True)

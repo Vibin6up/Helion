@@ -85,6 +85,8 @@ class CompiledSkillModule(ABC):
     dtype: str
     max_loops: int
     origin: str = "builtin"
+    input_units: dict[str, str] = {}
+    output_unit: str = ""
 
     @abstractmethod
     def extract_operands(self, question: str) -> dict[str, Any] | None:
@@ -140,6 +142,8 @@ class PowerEnergyModule(CompiledSkillModule):
     weight_count = 3
     dtype = "float64"
     max_loops = 1
+    input_units = {"w": "W", "h": "h"}
+    output_unit = "kWh"
 
     def extract_operands(self, question: str) -> dict[str, Any] | None:
         cleaned = _HYPHEN_ID_RE.sub(" ", question)
@@ -231,6 +235,8 @@ class BinaryStorageModule(CompiledSkillModule):
     weight_count = 2
     dtype = "float64"
     max_loops = 1
+    input_units = {"g": "GiB"}
+    output_unit = "MiB"
 
     def extract_operands(self, question: str) -> dict[str, Any] | None:
         cleaned = _HYPHEN_ID_RE.sub(" ", question)
@@ -311,6 +317,8 @@ class LatencyThroughputModule(CompiledSkillModule):
     weight_count = 2
     dtype = "float64"
     max_loops = 1
+    input_units = {"ms": "ms"}
+    output_unit = "ops/sec"
 
     def extract_operands(self, question: str) -> dict[str, Any] | None:
         cleaned = _HYPHEN_ID_RE.sub(" ", question)
@@ -864,6 +872,33 @@ class CompiledSkillRegistry:
             if getattr(self._modules[fid], "origin", "builtin") == "synthesized"
         ]
 
+    def iter_induced(self) -> list[Any]:
+        """Return all registered modules with origin == 'induced'."""
+        return [
+            self._modules[fid]
+            for fid in sorted(self._modules.keys())
+            if getattr(self._modules[fid], "origin", "builtin") == "induced"
+        ]
+
+    def load_induced(
+        self,
+        path: str | Path,
+        *,
+        require_ood_pass: bool = True,
+        require_audit_cert: bool = True,
+    ) -> list[str]:
+        """Load certified [INDUCED] skills enforcing AST, OOD, and SHA-256 AuditCertificate gates."""
+        p = Path(path)
+        if not p.exists():
+            return []
+        from helion.novus_skill_induction import load_induced_skills
+
+        loaded: list[str] = []
+        for mod in load_induced_skills(p, require_audit_cert=require_audit_cert):
+            self.register(mod, require_ood_pass=require_ood_pass)
+            loaded.append(mod.fact_id)
+        return loaded
+
     def load_synthesized(
         self,
         path: str | Path,
@@ -893,6 +928,8 @@ class CompiledSkillRegistry:
                     "module_id": mod.module_id,
                     "fact_id": fid,
                     "origin": str(getattr(mod, "origin", "builtin")),
+                    "input_units": dict(getattr(mod, "input_units", {}) or {}),
+                    "output_unit": str(getattr(mod, "output_unit", "") or ""),
                     "weight_count": int(mod.weight_count),
                     "dtype": mod.dtype,
                     "ood_dtype": str(ood.get("dtype", mod.dtype)),
@@ -939,7 +976,8 @@ class CompiledSkillRegistry:
         lines = [f"Compiled skills (`{len(items)}` registered, pure neural routing -> exact execution):"]
         for it in items:
             status = "PASS" if it["ood_pass_rate"] >= 1.0 - 1e-6 else f"FAIL({it['ood_pass_rate']:.2f})"
-            tag = "[SYNTH]" if it.get("origin") == "synthesized" else "[BUILTIN]"
+            orig = str(it.get("origin", "builtin"))
+            tag = "[INDUCED]" if orig == "induced" else ("[SYNTH]" if orig == "synthesized" else "[BUILTIN]")
             lines.append(
                 f"- {tag} `{it['fact_id']}` -> `{it['module_id']}` | w={it['weight_count']} | "
                 f"dtype={it['ood_dtype']} | max_loops={it['max_loops']} | OOD={status}"

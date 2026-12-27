@@ -125,8 +125,9 @@ Archived review: [2026-12-25_astra_review_24c941f.md](docs/reviews/2026-12-25_as
 
 ## Conceptual Acknowledgments & Clean-Room References
 
-Phases 6 and 7 introduce **100% clean-room original Python/NumPy/PyTorch implementations** (zero external source code, CUDA kernels, or weights copied). We gratefully acknowledge the following public works for conceptual/mathematical inspiration:
+Phases 6, 7, and 8 introduce **100% clean-room original Python/NumPy/PyTorch implementations** (zero external source code, CUDA kernels, or weights copied). We gratefully acknowledge the following public works for conceptual/mathematical inspiration:
 
+- **Adaptive Conformal Inference** (Gibbs & Candès, 2021, *Adaptive Conformal Inference Under Distribution Shift*, NeurIPS 2021): Conceptual foundation for Phase 8's sparse spot-audited online threshold calibrator (`helion/novus_aci_calibration.py`).
 - **[jet-complexity/ai-complexity-notes](https://github.com/jet-complexity/ai-complexity-notes)** (`CC-BY-4.0`, JetBrains Research `HOW_WE_WORK.md`): Conceptual inspiration for Phase 7's fresh-context independent adversarial auditor (`helion/novus_adversarial_audit.py`), SHA-256 content-hash integrity locking (`AuditCertificate`), and rolling loop-breaker workflow patterns (`EvolutionLoopBreaker`).
 - **[evaccorp/MarsMV4](https://github.com/evaccorp/MarsMV4):** Conceptual inspiration for metric-polar ($p=1/4$) preconditioning with RMS norm grafting, WSD ($1 - \sqrt{q}$) cooldown scheduling, 12-FLOP zero-SFU dyadic $S^2$ unitarity, symmetric `INT8`/`Q1.15` spinor quantization, Kadanoff Micro → Macro domain spinor V-Cycle routing, and unified single-tree search coherence.
 - **[mbzuai-oryx/LoopedWSP](https://github.com/mbzuai-oryx/LoopedWSP)** ([arXiv:2612.41432](https://arxiv.org/abs/2612.41432), MIT): Looped weight-space discrete skill compilation and per-loop state snapping.
@@ -137,3 +138,9 @@ Phases 6 and 7 introduce **100% clean-room original Python/NumPy/PyTorch impleme
 - **7A (`helion/novus_gap_discovery.py`):** Bounded `0o600` `AbstainGapTracker` (`max_entries=256`, sanitized SHA-256 task signatures), pure spinor `GeometricGapClusterer` (`min_cluster_size=2`, coherence `>= 0.70`, zero regex/keyword crutches), `FrontierSkillCatalog` (incl. `skill_rc_time_constant`, `skill_heat_capacity`), and `AutonomousCurriculumEngine` (hard cap `<= 1` proposal/cycle).
 - **7B (`helion/novus_adversarial_audit.py`):** Isolated subprocess `IndependentSkillAuditor` (`python3 -I`, `RLIMIT_AS=512 MiB`, `RLIMIT_CPU=3s`) with boundary/singular-value fuzzing, prime-seeded `5×–10×` OOD anti-memorization checks, SHA-256 `AuditCertificate` lock, Solis cone-collision gate, and `EvolutionLoopBreaker`.
 - **7C (`helion/novus_sleep_cycle.py` & `discord_lab.py`):** Single lock-guarded `NovusSleepCycle` pipeline (`!sleep`, `!sleep dry`, `!gaps`, and `python3 -m helion.novus_sleep_cycle --dry-run`) with `0o600` receipts (`logs/novus_sleep_receipts.jsonl`) and opt-in reference-only templates under `scripts/novus-sleep.{service,timer}.example`.
+
+### Phase 8 Summary (Spec-Free Induction, Online ACI & Dynamic Composition)
+
+- **8A (`helion/novus_skill_induction.py`):** `SIUnit` / `DimensionalVerifier` (`(M, L, T, I, Θ)` base exponents), `MetamorphicOracle` (multi-scale homogeneity/sensitivity/anchor checks), `InducedSkillSpec` (`origin="induced"`, `[INDUCED]` tag), and `SkillInductionEngine` backed by Phase 7B `IndependentSkillAuditor` + `0o600` SHA-256 persistence (`logs/novus_induced_skills.json`).
+- **8B (`helion/novus_aci_calibration.py`):** Sparse `Bern(p_aud)` spot-audited `AdaptiveConformalCalibrator` with hard safety clamp (`min_safety_tau`), finite-sample Hoeffding envelope, `0o600` state (`logs/novus_aci_state.json`), and `0.0` weight drift (`!cal`).
+- **8C (`helion/novus_dynamic_compose.py` & `discord_lab.py`):** Runtime unit-typed `DynamicSkillGraph` over `[BUILTIN]`, `[SYNTH]`, and `[INDUCED]` skills integrated into `UnifiedSearchTree` (`Fact -> [SYNTH] -> [BUILTIN]` with `Rank2CayleyContextSpinor` `context_norm == 1.0` and fail-closed `abstain_ood`), plus OWNER-only `!induce` and `PENDING_INDUCTION` in `!gaps`.
