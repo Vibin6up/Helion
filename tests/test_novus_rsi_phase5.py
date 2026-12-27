@@ -103,7 +103,7 @@ class TestNovusRSIPhase5(unittest.TestCase):
             synthesized_skills_path=td_p / "novus_synthesized_skills.json",
         )
         bot.load_snapshot(td_p / "helion_lab_state.pt")
-        for post_fid in ("skill_s2_loop", "skill_heat_capacity"):
+        for post_fid in ("skill_s2_loop", "skill_heat_capacity", "skill_kinetic_energy"):
             if post_fid in bot._records:
                 bot.forget(post_fid)
                 bot._base_keys.pop(post_fid, None)

@@ -563,15 +563,19 @@ class MetamorphicOracle:
 
 
 def _unit_pattern_for(unit_str: str) -> re.Pattern[str]:
-    low = unit_str.strip().lower()
+    low = unit_str.strip().lower().replace("²", "^2").replace(" ", "")
     if low == "kg":
-        return re.compile(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:kg|kilograms?)\b", re.I)
+        return re.compile(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:kg|kilograms?)\b(?!\s*[*/·])", re.I)
     if low == "m/s":
-        return re.compile(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:m/s|meters?/s(?:ec(?:ond)?)?)\b", re.I)
-    if low == "m/s^2":
-        return re.compile(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*m/s\^?2\b", re.I)
+        return re.compile(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:m/s|meters?\s*(?:/|per)\s*s(?:ec(?:ond)?)?)\b(?!\s*\^?\s*2)", re.I)
+    if low in ("m/s^2", "m/s2"):
+        return re.compile(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:m/s\^?2|meters?\s*(?:/|per)\s*s(?:ec(?:ond)?)?\s*(?:\^?2|squared))\b", re.I)
+    if low == "m^2":
+        return re.compile(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:m\^?2|m²|square\s+meters?)\b", re.I)
+    if low in ("kg*m/s", "kg·m/s"):
+        return re.compile(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*kg\s*[*·\s]\s*m/s\b", re.I)
     if low == "m":
-        return re.compile(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:m|meters?)\b(?!\s*/)", re.I)
+        return re.compile(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:m|meters?)\b(?!\s*(?:/|\^|²|per\b))", re.I)
     if low == "s":
         return re.compile(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:s|sec|secs|seconds?)\b", re.I)
     if low == "h":
@@ -586,6 +590,8 @@ def _unit_pattern_for(unit_str: str) -> re.Pattern[str]:
         return re.compile(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:j|joules?)\b(?!/)", re.I)
     if low == "n":
         return re.compile(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:n|newtons?)\b", re.I)
+    if low == "pa":
+        return re.compile(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:pa|pascals?)\b", re.I)
     if low == "k":
         return re.compile(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:K|kelvin)\b")
     if low in ("j/(kg*k)", "j/kg/k"):
@@ -598,19 +604,79 @@ def _unit_pattern_for(unit_str: str) -> re.Pattern[str]:
     return re.compile(rf"([-+]?(?:\d{{1,3}}(?:,\d{{3}})+|\d+)(?:\.\d+)?)\s*{esc}\b", re.I)
 
 
+_SI_LONG_OUTPUT_NAMES: dict[str, str] = {
+    "J": "joules",
+    "N": "newtons",
+    "W": "watts",
+    "kW": "kilowatts",
+    "kWh": "kilowatt-hours",
+    "Pa": "pascals",
+    "V": "volts",
+    "A": "amperes",
+    "Hz": "hertz",
+    "s": "seconds",
+    "m": "meters",
+    "m/s": "meters per second",
+    "kg": "kilograms",
+}
+
+
 def _build_induced_templates(spec_id: str, input_units: Mapping[str, str], output_unit: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Build strictly disjoint train/eval templates mixing key-value and natural-language prose."""
     label = spec_id.replace("skill_", "").replace("_", " ")
+    out_long = _SI_LONG_OUTPUT_NAMES.get(output_unit, output_unit)
     parts = [f"{k}={{{k}}} {u}" for k, u in input_units.items()]
     joined = ", ".join(parts)
     natural = " and ".join(f"{{{k}}} {u}" for k, u in input_units.items())
+    items = list(input_units.items())
+
+    # Domain-general prose phrases derived purely from SI unit signature
+    unit_set = {u.strip().lower() for u in input_units.values()}
+    if len(items) == 2 and unit_set == {"kg", "m/s"}:
+        k_m = next(k for k, u in items if u.strip().lower() == "kg")
+        k_v = next(k for k, u in items if u.strip().lower() == "m/s")
+        prose_train = (
+            f"What is the {label} in {out_long} of a {{{k_m}}} kg object moving at {{{k_v}}} m/s?",
+            f"How much {label} in {out_long} does a {{{k_m}}} kg mass have traveling at {{{k_v}}} m/s?",
+        )
+        prose_eval = (
+            f"Find the {label} in {out_long} for an object with mass {{{k_m}}} kg moving at {{{k_v}}} m/s.",
+            f"Calculate the {label} in {output_unit} of a {{{k_m}}} kg body traveling at {{{k_v}}} m/s.",
+        )
+    elif len(items) == 3 and unit_set == {"kg", "m/s^2", "m"}:
+        k_m = next(k for k, u in items if u.strip().lower() == "kg")
+        k_g = next(k for k, u in items if u.strip().lower() == "m/s^2")
+        k_h = next(k for k, u in items if u.strip().lower() == "m")
+        prose_train = (
+            f"What is the {label} in {out_long} of a {{{k_m}}} kg mass under {{{k_g}}} m/s^2 at height {{{k_h}}} m?",
+            f"How much {label} in {out_long} has a {{{k_m}}} kg object at {{{k_g}}} m/s^2 and {{{k_h}}} m elevation?",
+        )
+        prose_eval = (
+            f"Find the {label} in {out_long} for a {{{k_m}}} kg body with {{{k_g}}} m/s^2 raised to {{{k_h}}} m.",
+            f"Calculate the {label} in {output_unit} of a {{{k_m}}} kg mass held at {{{k_h}}} m under {{{k_g}}} m/s^2.",
+        )
+    else:
+        prose_train = (
+            f"What is the {label} in {out_long} of a system with {natural}?",
+            f"How much {label} in {out_long} corresponds to {natural}?",
+        )
+        prose_eval = (
+            f"Find the {label} in {out_long} for a body with {natural}.",
+            f"Estimate the exact {label} in {out_long} given an object having {natural}.",
+        )
+
     train_t = (
+        prose_train[0],
         f"Compute {label} in {output_unit} for {joined}.",
+        prose_train[1],
         f"Calculate {label} in {output_unit} given {natural}.",
         f"Find the {label} ({output_unit}) when {joined}.",
         f"What is the {label} in {output_unit} for {natural}?",
     )
     eval_t = (
+        prose_eval[0],
         f"Determine {label} in {output_unit} with {joined}.",
+        prose_eval[1],
         f"Evaluate {label} ({output_unit}) from {natural}.",
         f"Report the {label} in {output_unit} given {joined}.",
         f"State exact {label} in {output_unit} using {natural}.",
@@ -695,9 +761,9 @@ class InducedSkillSpec:
                 extracted[k] = float(km.group(1).replace(",", ""))
         if len(extracted) == len(self.input_units):
             return extracted
-        # Otherwise require explicit unit matches (fail-closed if any required unit is absent)
+        # Otherwise require explicit unit matches (longer/compound units first to prevent collisions)
         used_spans: list[tuple[int, int]] = []
-        for k, u in self.input_units.items():
+        for k, u in sorted(self.input_units.items(), key=lambda kv: len(kv[1]), reverse=True):
             if k in extracted:
                 continue
             pat = _unit_pattern_for(u)
@@ -721,13 +787,21 @@ class InducedSkillSpec:
             ops[k] = float(int(rng.integers(2, 12)) * sc)
         return ops
 
-    def sample_cases(self, split: str, n: int, seed: int | None = None, scale: int = 1) -> list[dict[str, Any]]:
+    def sample_cases(
+        self,
+        split: str,
+        n: int,
+        seed: int | None = None,
+        scale: int = 1,
+        template_idx: int | None = None,
+    ) -> list[dict[str, Any]]:
         rng = np.random.default_rng(seed)
         pool = self.train_templates if split == "train" else self.eval_templates
         out: list[dict[str, Any]] = []
         for idx in range(max(1, int(n))):
             ops = self.sample_operands(rng, int(scale))
-            tmpl = pool[idx % len(pool)]
+            t_i = (template_idx + idx) % len(pool) if template_idx is not None else idx % len(pool)
+            tmpl = pool[t_i]
             kwargs = {k: _fmt_num(v) for k, v in ops.items()}
             q = tmpl.format(**kwargs)
             exp = float(self.oracle(ops))
@@ -862,7 +936,14 @@ class InducedVerifiableDomain(VerifiableDomain):
         attempts = 0
         while len(probs) < max(0, int(n)) and attempts < max(20, int(n) * 16):
             sp = self.specs[len(probs) % len(self.specs)]
-            c = sp.sample_cases(split, n=1, seed=int(rng.integers(0, 1_000_000_000)), scale=1)[0]
+            t_idx = len(probs) // len(self.specs)
+            c = sp.sample_cases(
+                split,
+                n=1,
+                seed=int(rng.integers(0, 1_000_000_000)),
+                scale=1,
+                template_idx=t_idx,
+            )[0]
             nq = _norm_q(c["question"])
             attempts += 1
             if nq in seen_q:
@@ -913,7 +994,13 @@ class InducedVerifiableDomain(VerifiableDomain):
         for sf in scale_factors:
             for k in range(max(1, int(n_per_scale))):
                 sp = self.specs[k % len(self.specs)]
-                c = sp.sample_cases("eval", n=1, seed=int(rng.integers(0, 1_000_000_000)), scale=int(sf))[0]
+                c = sp.sample_cases(
+                    "eval",
+                    n=1,
+                    seed=int(rng.integers(0, 1_000_000_000)),
+                    scale=int(sf),
+                    template_idx=idx,
+                )[0]
                 probs.append(
                     VerifiableProblem(
                         domain=self.name,
@@ -1078,6 +1165,10 @@ class SkillInductionEngine:
             "dimensional": {"passed": True, "dims": dim_res.inferred_dims},
             "metamorphic": {"passed": True, "checks_passed": meta_res.checks_passed, "checks_run": meta_res.checks_run},
             "ood_scale_pass_rate": float(ood_24.get("pass_rate", 1.0)),
+            "mutation_kill_rate": float(cert.mutation_kill_rate),
+            "mutants_killed": int(cert.mutants_killed),
+            "mutants_total": int(cert.mutants_total),
+            "dual_mode_replay_hash": str(cert.dual_mode_replay_hash),
             "audit_certificate": cert.to_dict(),
             "module": certified_mod,
             "fail_reasons": [],
@@ -1214,6 +1305,10 @@ class SkillInductionEngine:
                     rep["spec_id"] = certified_mod.fact_id
                     rep["module_id"] = certified_mod.module_id
                     rep["origin"] = "induced"
+                    rep["mutation_kill_rate"] = float(ind_res.get("mutation_kill_rate", 1.0))
+                    rep["mutants_killed"] = int(ind_res.get("mutants_killed", 0))
+                    rep["mutants_total"] = int(ind_res.get("mutants_total", 0))
+                    rep["dual_mode_replay_hash"] = str(ind_res.get("dual_mode_replay_hash", ""))
                     rep["audit_certificate"] = ind_res["audit_certificate"]
                     rep["induced_store_path"] = str(store_path)
                     rep["induced_store_mode"] = mode

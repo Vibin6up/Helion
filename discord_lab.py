@@ -94,6 +94,7 @@ from helion.novus_skill_induction import (
     parse_induce_command,
 )
 from helion.novus_sleep_cycle import DEFAULT_SLEEP_RECEIPTS_PATH, NovusSleepCycle
+from helion.novus_supervisor import DEFAULT_SUPERVISOR_RECEIPT_PATH, format_audit_status
 from helion.novus_salience import DEFAULT_SALIENCE_PATH, SalienceLedger
 from helion.novus_skill_modules import (
     CompiledSkillRegistry,
@@ -352,12 +353,14 @@ class DualBackendLabBot:
             self.loop_breaker_path = self.gen_dir / "novus_loop_breaker.json"
             self.induced_skills_path = self.gen_dir / "novus_induced_skills.json"
             self.aci_state_path = self.gen_dir / "novus_aci_state.json"
+            self.supervisor_receipt_path = self.gen_dir / "novus_supervisor_receipt.json"
         else:
             self.gap_buffer_path = DEFAULT_GAP_BUFFER_PATH
             self.sleep_receipts_path = DEFAULT_SLEEP_RECEIPTS_PATH
             self.loop_breaker_path = DEFAULT_LOOP_BREAKER_PATH
             self.induced_skills_path = DEFAULT_INDUCED_SKILLS_PATH
             self.aci_state_path = DEFAULT_ACI_STATE_PATH
+            self.supervisor_receipt_path = DEFAULT_SUPERVISOR_RECEIPT_PATH
         self.aci_calibrator = AdaptiveConformalCalibrator(path=self.aci_state_path)
         eff_sal_path = (
             Path(salience_path)
@@ -1481,6 +1484,10 @@ class DualBackendLabBot:
         """Read-only Phase 8 Pillar 8B online ACI calibration readout."""
         return self.aci_calibrator.format_cal_summary(base_tau=float(self.sim_threshold))
 
+    def audit_status_summary(self) -> str:
+        """Read-only Phase 9 Pillar 9C audit & trust-boundary supervisor readout."""
+        return format_audit_status(self, receipt_path=self.supervisor_receipt_path)
+
     @torch.no_grad()
     def record_abstain_gap(
         self,
@@ -2016,6 +2023,13 @@ class CommandHandler:
                 return "Denied: `!cal` is restricted to OWNER and TRUSTED_TEACHER."
             self._log(cmd, tier, author_id, {"action": "cal", "latency_ms": 0.0})
             return self.bot.cal_summary()
+
+        if cmd == "!audit_status":
+            if tier < TrustTier.TRUSTED_TEACHER:
+                self._log(cmd, tier, author_id, {"action": "teacher_only", "latency_ms": 0.0})
+                return "Denied: `!audit_status` is restricted to OWNER and TRUSTED_TEACHER."
+            self._log(cmd, tier, author_id, {"action": "audit_status", "latency_ms": 0.0})
+            return self.bot.audit_status_summary()
 
         if cmd == "!induce":
             if tier != TrustTier.OWNER:

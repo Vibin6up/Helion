@@ -103,6 +103,10 @@ class TestNovusRSIPhase8(unittest.TestCase):
             synthesized_skills_path=td_p / "novus_synthesized_skills.json",
         )
         bot.load_snapshot(td_p / "helion_lab_state.pt")
+        if "skill_kinetic_energy" in bot._records:
+            bot.forget("skill_kinetic_energy")
+            bot._base_keys.pop("skill_kinetic_energy", None)
+        bot._recalibrate_neural_threshold()
         return bot
 
     def test_01_dimensional_and_metamorphic_induction_gates(self) -> None:

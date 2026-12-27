@@ -28,6 +28,8 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 
 from helion.io_utils import atomic_write_bytes
+from helion.novus_hardened_sandbox import detect_bare_assert_guards, run_dual_mode_replay
+from helion.novus_oracle_mutation import OracleMutationTester
 
 DEFAULT_LOOP_BREAKER_PATH = Path("logs/novus_loop_breaker.json")
 
@@ -204,6 +206,10 @@ class AuditCertificate:
     failure_reasons: tuple[str, ...]
     elapsed_ms: float
     timestamp_utc: str
+    mutation_kill_rate: float = 1.0
+    mutants_killed: int = 0
+    mutants_total: int = 0
+    dual_mode_replay_hash: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -220,6 +226,10 @@ class AuditCertificate:
             "failure_reasons": list(self.failure_reasons),
             "elapsed_ms": float(self.elapsed_ms),
             "timestamp_utc": str(self.timestamp_utc),
+            "mutation_kill_rate": float(self.mutation_kill_rate),
+            "mutants_killed": int(self.mutants_killed),
+            "mutants_total": int(self.mutants_total),
+            "dual_mode_replay_hash": str(self.dual_mode_replay_hash),
         }
 
     @classmethod
@@ -238,6 +248,10 @@ class AuditCertificate:
             failure_reasons=tuple(str(x) for x in data.get("failure_reasons", ())),
             elapsed_ms=float(data.get("elapsed_ms", 0.0)),
             timestamp_utc=str(data.get("timestamp_utc", "")),
+            mutation_kill_rate=float(data.get("mutation_kill_rate", 1.0)),
+            mutants_killed=int(data.get("mutants_killed", 0)),
+            mutants_total=int(data.get("mutants_total", 0)),
+            dual_mode_replay_hash=str(data.get("dual_mode_replay_hash", "")),
         )
 
 
@@ -253,6 +267,8 @@ def verify_certificate_integrity(source: str, cert: AuditCertificate | Mapping[s
         return False, f"source_sha256_mismatch:{actual_sha[:12]}!={c.source_sha256[:12]}"
     if float(c.ood_5x_pass) < 1.0 - 1e-6:
         return False, f"ood_5x_below_100pct:{c.ood_5x_pass:.3f}"
+    if c.mutants_total > 0 and float(c.mutation_kill_rate) < 1.0 - 1e-6:
+        return False, f"VACUOUS_ORACLE:kill_rate={c.mutation_kill_rate:.3f}({c.mutants_killed}/{c.mutants_total})"
     return True, "ok"
 
 
@@ -330,11 +346,15 @@ class IndependentSkillAuditor:
         memory_limit_bytes: int = 512 * 1024 * 1024,
         cpu_limit_s: int = 3,
         timeout_s: float = 5.0,
+        enable_mutation_test: bool = True,
+        enable_dual_mode_replay: bool = True,
     ) -> None:
         self.max_allowed_anchor_cos = float(max_allowed_anchor_cos)
         self.memory_limit_bytes = int(memory_limit_bytes)
         self.cpu_limit_s = int(cpu_limit_s)
         self.timeout_s = float(timeout_s)
+        self.enable_mutation_test = bool(enable_mutation_test)
+        self.enable_dual_mode_replay = bool(enable_dual_mode_replay)
 
     def check_cone_collision(
         self,
@@ -390,10 +410,15 @@ class IndependentSkillAuditor:
         )
         failures.extend(cone_errs)
 
-        # 2. Independent static AST verification
+        # 2. Independent static AST verification + bare-assert guard rejection
         ast_ok, ast_errs = _independent_ast_check(source_code)
         if not ast_ok:
             failures.extend(f"ast:{e}" for e in ast_errs)
+        assert_ok, assert_errs = detect_bare_assert_guards(source_code)
+        if not assert_ok:
+            ast_ok = False
+            failures.extend(f"ast:{e}" for e in assert_errs)
+        if not ast_ok:
             return AuditCertificate(
                 skill_id=str(spec.spec_id),
                 module_id=str(spec.module_id),
@@ -405,7 +430,7 @@ class IndependentSkillAuditor:
                 min_cone_separation=min_sep,
                 max_slot_cos=max_cos,
                 nearest_slot_id=nearest_id,
-                failure_reasons=tuple(failures),
+                failure_reasons=tuple(dict.fromkeys(failures)),
                 elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
                 timestamp_utc=datetime.now(timezone.utc).isoformat(),
             )
@@ -428,32 +453,24 @@ class IndependentSkillAuditor:
             }
         )
 
-        def _apply_limits() -> None:
-            resource.setrlimit(resource.RLIMIT_AS, (self.memory_limit_bytes, self.memory_limit_bytes))
-            resource.setrlimit(resource.RLIMIT_CPU, (self.cpu_limit_s, self.cpu_limit_s))
-
-        clean_env = {"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
-
         fuzz_total = len(normal_suite) + len(singular_cases)
         fuzz_passed = 0
         ood_total = 0
         ood_passed = 0
+        dual_hash = ""
+        mem_mb = max(32, self.memory_limit_bytes // (1024 * 1024))
 
-        with tempfile.TemporaryDirectory() as td:
-            runner = Path(td) / "_independent_audit_runner.py"
-            runner.write_text(_AUDIT_RUNNER_CODE, encoding="utf-8")
-            try:
-                proc = subprocess.run(
-                    [sys.executable, "-I", str(runner)],
-                    input=payload,
-                    cwd=td,
-                    env=clean_env,
-                    capture_output=True,
-                    text=True,
-                    timeout=self.timeout_s,
-                    preexec_fn=_apply_limits,
-                )
-            except subprocess.TimeoutExpired:
+        if self.enable_dual_mode_replay:
+            replay = run_dual_mode_replay(
+                _AUDIT_RUNNER_CODE,
+                payload=payload,
+                timeout=self.timeout_s,
+                mem_mb=mem_mb,
+                cpu_s=self.cpu_limit_s,
+                check_assert_ast=False,
+            )
+            dual_hash = replay.sha256_normal
+            if replay.timed_out:
                 failures.append(f"audit_timeout:{self.timeout_s}s")
                 return AuditCertificate(
                     skill_id=str(spec.spec_id),
@@ -469,14 +486,64 @@ class IndependentSkillAuditor:
                     failure_reasons=tuple(failures),
                     elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
                     timestamp_utc=datetime.now(timezone.utc).isoformat(),
+                    dual_mode_replay_hash=dual_hash,
                 )
+            if not replay.passed:
+                failures.extend(f"dual_mode:{r}" for r in replay.reasons)
+                proc_rc = replay.rc_normal if replay.rc_normal != 0 else replay.rc_opt
+                proc_stdout = replay.stdout
+                proc_stderr = replay.stderr
+            else:
+                proc_rc = 0
+                proc_stdout = replay.stdout
+                proc_stderr = replay.stderr
+        else:
+            def _apply_limits() -> None:
+                resource.setrlimit(resource.RLIMIT_AS, (self.memory_limit_bytes, self.memory_limit_bytes))
+                resource.setrlimit(resource.RLIMIT_CPU, (self.cpu_limit_s, self.cpu_limit_s))
 
-        if proc.returncode != 0:
-            tail = (proc.stderr or "").strip().splitlines()
-            failures.append(f"audit_subprocess_crash:{tail[-1][:160] if tail else proc.returncode}")
+            clean_env = {"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
+            with tempfile.TemporaryDirectory() as td:
+                runner = Path(td) / "_independent_audit_runner.py"
+                runner.write_text(_AUDIT_RUNNER_CODE, encoding="utf-8")
+                try:
+                    proc = subprocess.run(
+                        [sys.executable, "-I", str(runner)],
+                        input=payload,
+                        cwd=td,
+                        env=clean_env,
+                        capture_output=True,
+                        text=True,
+                        timeout=self.timeout_s,
+                        preexec_fn=_apply_limits,
+                    )
+                except subprocess.TimeoutExpired:
+                    failures.append(f"audit_timeout:{self.timeout_s}s")
+                    return AuditCertificate(
+                        skill_id=str(spec.spec_id),
+                        module_id=str(spec.module_id),
+                        source_sha256=src_sha,
+                        passed=False,
+                        fuzz_cases=fuzz_total,
+                        fuzz_passed=0,
+                        ood_5x_pass=0.0,
+                        min_cone_separation=min_sep,
+                        max_slot_cos=max_cos,
+                        nearest_slot_id=nearest_id,
+                        failure_reasons=tuple(failures),
+                        elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                        timestamp_utc=datetime.now(timezone.utc).isoformat(),
+                    )
+                proc_rc = proc.returncode
+                proc_stdout = proc.stdout
+                proc_stderr = proc.stderr
+
+        if proc_rc != 0:
+            tail = (proc_stderr or "").strip().splitlines()
+            failures.append(f"audit_subprocess_crash:{tail[-1][:160] if tail else proc_rc}")
         else:
             try:
-                out = json.loads(proc.stdout)
+                out = json.loads(proc_stdout)
             except json.JSONDecodeError:
                 failures.append("audit_invalid_json")
                 out = {"normal": [], "singular": []}
@@ -507,6 +574,20 @@ class IndependentSkillAuditor:
         if ood_rate < 1.0 - 1e-6:
             failures.append(f"ood_5x_10x_failed:{ood_passed}/{ood_total}")
 
+        # 4. Negative mutation self-test (Phase 9A): require 10/10 mutants killed
+        mut_kill_rate = 1.0
+        mut_killed = 0
+        mut_total = 0
+        if self.enable_mutation_test and cone_ok and ast_ok and len(failures) == 0 and ood_rate >= 1.0 - 1e-6:
+            mrep = OracleMutationTester().run(spec, source_code, seed=seed, timeout_s=self.timeout_s)
+            mut_kill_rate = mrep.kill_rate
+            mut_killed = mrep.killed
+            mut_total = mrep.total
+            if mrep.vacuous_oracle or mrep.kill_rate < 1.0 - 1e-6:
+                failures.append(
+                    f"VACUOUS_ORACLE:{mrep.killed}/{mrep.total}({','.join(mrep.survived_mutants[:3])})"
+                )
+
         # Keep failure_reasons compact and deduplicated
         dedup_fail = tuple(dict.fromkeys(failures))[:8]
         passed = cone_ok and ast_ok and len(dedup_fail) == 0 and ood_rate >= 1.0 - 1e-6
@@ -524,6 +605,10 @@ class IndependentSkillAuditor:
             failure_reasons=dedup_fail,
             elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
             timestamp_utc=datetime.now(timezone.utc).isoformat(),
+            mutation_kill_rate=mut_kill_rate,
+            mutants_killed=mut_killed,
+            mutants_total=mut_total,
+            dual_mode_replay_hash=dual_hash,
         )
 
 

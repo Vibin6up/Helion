@@ -137,8 +137,12 @@ class TestNovusRSIPhase7(unittest.TestCase):
             synthesized_skills_path=td_p / "novus_synthesized_skills.json",
         )
         bot.load_snapshot(td_p / "helion_lab_state.pt")
-        if "skill_heat_capacity" in bot._records:
-            bot.forget("skill_heat_capacity")
+        for post_fid in ("skill_heat_capacity", "skill_kinetic_energy"):
+            if post_fid in bot._records:
+                bot.forget(post_fid)
+                bot._base_keys.pop(post_fid, None)
+        bot._recalibrate_neural_threshold()
+        bot.snapshot(td_p / "helion_lab_state.pt")
         return bot
 
     def test_01_geometric_gap_discovery_and_curriculum(self) -> None:

@@ -104,9 +104,10 @@ class TestNovusRSIPhase6(unittest.TestCase):
             synthesized_skills_path=td_p / "novus_synthesized_skills.json",
         )
         bot.load_snapshot(td_p / "helion_lab_state.pt")
-        if "skill_heat_capacity" in bot._records:
-            bot.forget("skill_heat_capacity")
-            bot._base_keys.pop("skill_heat_capacity", None)
+        for post_fid in ("skill_heat_capacity", "skill_kinetic_energy"):
+            if post_fid in bot._records:
+                bot.forget(post_fid)
+                bot._base_keys.pop(post_fid, None)
         bot._recalibrate_neural_threshold()
         if "Helion_GPU" not in bot._records:
             bot.teach("Helion_GPU", "Helion's GPU wattage cap is 275 W.", trust_tier=TrustTier.OWNER)
@@ -356,8 +357,11 @@ class TestNovusRSIPhase6(unittest.TestCase):
                 synthesized_skills_path=td_p / "novus_synthesized_skills.json",
             )
             bot.load_snapshot(td_p / "helion_lab_state.pt")
-            if "skill_heat_capacity" in bot._records:
-                bot.forget("skill_heat_capacity")
+            for post_fid in ("skill_heat_capacity", "skill_kinetic_energy"):
+                if post_fid in bot._records:
+                    bot.forget(post_fid)
+                    bot._base_keys.pop(post_fid, None)
+            bot._recalibrate_neural_threshold()
             self.assertEqual(bot.current_gen, 5)
 
             rep = bot.autonomous_evolve(n_practice=8, n_eval=8, seed=42, multi_domain=True)

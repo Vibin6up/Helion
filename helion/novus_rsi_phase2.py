@@ -1032,7 +1032,32 @@ def run_autonomous_evolution(
             else None
         )
 
-        if has_s2_loop:
+        has_induced_dom = "induced_skills" in dom.name
+        if has_s2_loop and has_induced_dom:
+            eff_steps = 75 if steps is None else steps
+            cand, best_step = train_projector_candidate(
+                active_projector=active_proj,
+                mem_base_vecs=mem_base,
+                train_pairs=combined_train,
+                train_distractors=tr_dist,
+                sim_threshold=eff_thr,
+                poison_block_rate=p_rate,
+                base_nll_drift=0.0,
+                steps=eff_steps,
+                lr=5e-3,
+                eval_steps=(eff_steps,),
+                distractor_anchor_weight=0.0,
+                distractor_repel_weight=8.0,
+                repel_margin_override=0.05,
+                cone_noise_std=0.25,
+                cone_noise_weight=8.0,
+                bg_weight=2.0,
+                use_raw_cone_mean=True,
+                use_cosine_lr=True,
+                optimizer_mode=("metric_polar" if optimizer_mode == "adamw" else optimizer_mode),
+                seed=(42 if seed is None else int(seed)),
+            )
+        elif has_s2_loop:
             cand, best_step = train_projector_candidate(
                 active_projector=active_proj,
                 mem_base_vecs=mem_base,

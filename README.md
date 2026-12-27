@@ -144,3 +144,15 @@ Phases 6, 7, and 8 introduce **100% clean-room original Python/NumPy/PyTorch imp
 - **8A (`helion/novus_skill_induction.py`):** `SIUnit` / `DimensionalVerifier` (`(M, L, T, I, Θ)` base exponents), `MetamorphicOracle` (multi-scale homogeneity/sensitivity/anchor checks), `InducedSkillSpec` (`origin="induced"`, `[INDUCED]` tag), and `SkillInductionEngine` backed by Phase 7B `IndependentSkillAuditor` + `0o600` SHA-256 persistence (`logs/novus_induced_skills.json`).
 - **8B (`helion/novus_aci_calibration.py`):** Sparse `Bern(p_aud)` spot-audited `AdaptiveConformalCalibrator` with hard safety clamp (`min_safety_tau`), finite-sample Hoeffding envelope, `0o600` state (`logs/novus_aci_state.json`), and `0.0` weight drift (`!cal`).
 - **8C (`helion/novus_dynamic_compose.py` & `discord_lab.py`):** Runtime unit-typed `DynamicSkillGraph` over `[BUILTIN]`, `[SYNTH]`, and `[INDUCED]` skills integrated into `UnifiedSearchTree` (`Fact -> [SYNTH] -> [BUILTIN]` with `Rank2CayleyContextSpinor` `context_norm == 1.0` and fail-closed `abstain_ood`), plus OWNER-only `!induce` and `PENDING_INDUCTION` in `!gaps`.
+
+### Phase 9 Summary (OpenStriker Adversarial Hardening)
+
+- **9A (`helion/novus_oracle_mutation.py`):** `OracleMutationTester` synthesizing `10` deterministic AST/code mutants (negation, `2×`/`0.5×` scaling, `+1` bias, exponent perturbation up/down, operator swap, dropped operand, zero stub, anchor-memorizing lookup stub) and enforcing `mutation_kill_rate == 1.0` (`10/10` rejected; weak oracles blocked with `VACUOUS_ORACLE`).
+- **9B (`helion/novus_hardened_sandbox.py` & `helion/novus_skill_induction.py`):** Dual-mode `run_dual_mode_replay()` under both `python3 -I -B` and `python3 -I -B -O` (`RLIMIT_AS=512 MiB`, `RLIMIT_CPU=3s`, `timeout=5s`, `start_new_session=True`, `os.killpg(..., SIGKILL)` on timeout, byte-identical stdout SHA-256, bare `ast.Assert` guard rejection), plus natural-language physics prose templates and SI prose operand extraction in `InducedVerifiableDomain`.
+- **9C (`helion/novus_supervisor.py` & `discord_lab.py`):** `NovusSupervisor` with immutable `SupervisorPolicy`, non-blocking `fcntl.flock`, mandatory restart SHA-256 re-verification (`TAMPER_DETECTED`), `<= 600`-char retry feedback cap, exponential backoff (capped at `3600s`), `3`-failure hard halt (`HALTED_MAX_FAILURES`), `0o600` receipt (`logs/novus_supervisor_receipt.json`), `python3 -m helion.novus_supervisor --dry-run`, and read-only `!audit_status`.
+
+---
+
+### Special Shoutout & Attribution (Phase 9)
+
+Huge shoutout to **`@tomdcore` (Tomás Correia)** and **[Toolbloxindex/OpenStriker](https://github.com/Toolbloxindex/OpenStriker)** (`MIT` License) for pioneering the **negative mutation self-testing**, **dual-mode `-O` replay & process-group isolation**, and **bounded trust-boundary supervisor** patterns that conceptually inspired Helion's 100% clean-room Phase 9 hardening modules (`helion/novus_oracle_mutation.py`, `helion/novus_hardened_sandbox.py`, and `helion/novus_supervisor.py`). No external source code or assets were copied.
