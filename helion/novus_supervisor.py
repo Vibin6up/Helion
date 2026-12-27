@@ -147,6 +147,7 @@ class NovusSupervisor:
         gen_dir: Path,
         synth_path: Path | None,
         induced_path: Path | None,
+        queue_path: Path | None = None,
     ) -> dict[str, str]:
         hashes: dict[str, str] = {}
         for gp in sorted(gen_dir.glob("novus_gen_*.pt")):
@@ -155,6 +156,8 @@ class NovusSupervisor:
             hashes[synth_path.name] = _file_sha256(synth_path)
         if induced_path is not None and induced_path.exists():
             hashes[induced_path.name] = _file_sha256(induced_path)
+        if queue_path is not None and queue_path.exists():
+            hashes[queue_path.name] = _file_sha256(queue_path)
         return hashes
 
     def verify_artifacts(
@@ -163,12 +166,14 @@ class NovusSupervisor:
         *,
         synth_path: str | Path | None = None,
         induced_path: str | Path | None = None,
+        queue_path: str | Path | None = None,
         check_against_prior: bool = True,
     ) -> tuple[bool, list[str], dict[str, str]]:
-        """Mandatory restart re-verification of checkpoint hashes & AuditCertificates."""
+        """Mandatory restart re-verification of checkpoint hashes, AuditCertificates & induction queue."""
         gdir = Path(gen_dir)
         sp = Path(synth_path) if synth_path is not None else (gdir / "novus_synthesized_skills.json")
         ip = Path(induced_path) if induced_path is not None else (gdir / "novus_induced_skills.json")
+        qp = Path(queue_path) if queue_path is not None else (gdir / "novus_induction_queue.json")
         reasons: list[str] = []
 
         # 1. Verify internal SHA-256 self-consistency of every novus_gen_*.pt checkpoint
@@ -205,8 +210,17 @@ class NovusSupervisor:
             except Exception as exc:
                 reasons.append(f"store_parse_error:{label}:{type(exc).__name__}")
 
+        # 2b. Validate induction queue JSON structure when present
+        if qp.exists():
+            try:
+                qdata = json.loads(qp.read_text(encoding="utf-8"))
+                if not isinstance(qdata, Mapping) or not isinstance(qdata.get("proposals", []), list):
+                    reasons.append("store_schema_invalid:induction_queue")
+            except Exception as exc:
+                reasons.append(f"store_parse_error:induction_queue:{type(exc).__name__}")
+
         # 3. Compare live artifact file SHA-256s against prior supervisor receipt (when recorded)
-        current_hashes = self._collect_artifact_hashes(gdir, sp, ip)
+        current_hashes = self._collect_artifact_hashes(gdir, sp, ip, qp)
         if check_against_prior and self.state.get("artifact_hashes"):
             prior = dict(self.state["artifact_hashes"])
             for name, old_sha in prior.items():
@@ -259,11 +273,13 @@ class NovusSupervisor:
             gdir = Path(getattr(bot, "gen_dir", "logs"))
             sp = getattr(bot, "synthesized_skills_path", gdir / "novus_synthesized_skills.json")
             ip = getattr(bot, "induced_skills_path", gdir / "novus_induced_skills.json")
+            qp = getattr(bot, "induction_queue_path", gdir / "novus_induction_queue.json")
             if self.policy.require_restart_reverify:
                 ok_v, v_reasons, cur_hashes = self.verify_artifacts(
                     gdir,
                     synth_path=sp,
                     induced_path=ip,
+                    queue_path=qp,
                     check_against_prior=True,
                 )
                 if not ok_v:
@@ -285,7 +301,7 @@ class NovusSupervisor:
                         "receipt_mode": mode,
                     }
             else:
-                cur_hashes = self._collect_artifact_hashes(gdir, Path(sp), Path(ip))
+                cur_hashes = self._collect_artifact_hashes(gdir, Path(sp), Path(ip), Path(qp))
 
             # Execute wrapped cycle
             try:
@@ -321,7 +337,7 @@ class NovusSupervisor:
                 self.state["backoff_s"] = 0
                 self.state["last_feedback"] = ""
                 self.state["tamper_reasons"] = []
-                self.state["artifact_hashes"] = self._collect_artifact_hashes(gdir, Path(sp), Path(ip))
+                self.state["artifact_hashes"] = self._collect_artifact_hashes(gdir, Path(sp), Path(ip), Path(qp))
             else:
                 fails = int(self.state.get("consecutive_failures", 0)) + 1
                 backoff = self.compute_backoff_s(fails)
@@ -369,7 +385,7 @@ class NovusSupervisor:
         t0 = time.perf_counter()
         with tempfile.TemporaryDirectory() as td:
             tdp = Path(td)
-            for fn in ("novus_synthesized_skills.json", "novus_induced_skills.json"):
+            for fn in ("novus_synthesized_skills.json", "novus_induced_skills.json", "novus_induction_queue.json"):
                 s = src_dir / fn
                 if s.exists():
                     shutil.copy2(s, tdp / fn)

@@ -81,6 +81,12 @@ from helion.novus_aci_calibration import (
     AdaptiveConformalCalibrator,
 )
 from helion.novus_adversarial_audit import DEFAULT_LOOP_BREAKER_PATH
+from helion.novus_auto_induction import (
+    DEFAULT_INDUCTION_QUEUE_PATH,
+    InductionQueueStore,
+    parse_anchor_command,
+)
+from helion.novus_cross_anchor import recertify_legacy_skills
 from helion.novus_gap_discovery import (
     DEFAULT_GAP_BUFFER_PATH,
     AbstainGapTracker,
@@ -352,6 +358,7 @@ class DualBackendLabBot:
             self.sleep_receipts_path = self.gen_dir / "novus_sleep_receipts.jsonl"
             self.loop_breaker_path = self.gen_dir / "novus_loop_breaker.json"
             self.induced_skills_path = self.gen_dir / "novus_induced_skills.json"
+            self.induction_queue_path = self.gen_dir / "novus_induction_queue.json"
             self.aci_state_path = self.gen_dir / "novus_aci_state.json"
             self.supervisor_receipt_path = self.gen_dir / "novus_supervisor_receipt.json"
         else:
@@ -359,6 +366,7 @@ class DualBackendLabBot:
             self.sleep_receipts_path = DEFAULT_SLEEP_RECEIPTS_PATH
             self.loop_breaker_path = DEFAULT_LOOP_BREAKER_PATH
             self.induced_skills_path = DEFAULT_INDUCED_SKILLS_PATH
+            self.induction_queue_path = DEFAULT_INDUCTION_QUEUE_PATH
             self.aci_state_path = DEFAULT_ACI_STATE_PATH
             self.supervisor_receipt_path = DEFAULT_SUPERVISOR_RECEIPT_PATH
         self.aci_calibrator = AdaptiveConformalCalibrator(path=self.aci_state_path)
@@ -1453,10 +1461,40 @@ class DualBackendLabBot:
             prop_str = "`PENDING_INDUCTION` (uncataloged outside_cone cluster; use `!induce`)"
         else:
             prop_str = "none"
+        q_pending = InductionQueueStore(self.induction_queue_path).list_pending()
+        q_part = ""
+        if q_pending:
+            q_labels = ", ".join(
+                f"{p['proposal_id']}({p['signature_key']}, {len(p.get('anchors', []))}/2, {p['status']})"
+                for p in q_pending[:3]
+            )
+            q_part = f" | queue=[{q_labels}]"
         return (
             f"Gaps: unresolved=`{info['unresolved_events']}` | "
             f"clusters=`{info['cluster_count']}` (outside_cone=`{info['outside_cone_clusters']}`) | "
-            f"unmastered=`{len(info['unmastered_specs'])}` | next_proposal={prop_str}"
+            f"unmastered=`{len(info['unmastered_specs'])}` | next_proposal={prop_str}{q_part}"
+        )
+
+    def anchor_proposal(
+        self,
+        proposal_id: str,
+        operands: dict[str, float],
+        expected: float,
+        *,
+        added_by: str = "",
+    ) -> dict[str, Any]:
+        """Attach a verified ground-truth teacher anchor to a queued AWAITING_ANCHOR proposal."""
+        store = InductionQueueStore(self.induction_queue_path)
+        entry = store.add_teacher_anchor(proposal_id, operands, expected, added_by=added_by)
+        return entry
+
+    def recertify_skills(self, *, seed: int = 42) -> dict[str, Any]:
+        """Zero-drift Phase 9 re-certification of legacy [INDUCED]/[SYNTH] certificates."""
+        return recertify_legacy_skills(
+            self.skill_registry,
+            synth_store_path=self.synthesized_skills_path,
+            induced_store_path=self.induced_skills_path,
+            seed=seed,
         )
 
     def induce_skill(
@@ -2031,6 +2069,44 @@ class CommandHandler:
             self._log(cmd, tier, author_id, {"action": "audit_status", "latency_ms": 0.0})
             return self.bot.audit_status_summary()
 
+        if cmd == "!anchor":
+            if tier < TrustTier.TRUSTED_TEACHER:
+                self._log(cmd, tier, author_id, {"action": "teacher_only", "latency_ms": 0.0})
+                return "Denied: `!anchor` is restricted to OWNER and TRUSTED_TEACHER."
+            try:
+                pid, ops, exp = parse_anchor_command(arg)
+                entry = self.bot.anchor_proposal(pid, ops, exp, added_by=(author_name or ""))
+            except (ValueError, KeyError) as exc:
+                self._log(cmd, tier, author_id, {"action": "anchor_error", "latency_ms": 0.0})
+                return f"Anchor failed: {exc}"
+            self._log(cmd, tier, author_id, {"action": f"anchor_{entry.get('status', 'ok')}", "latency_ms": 0.0})
+            return (
+                f"Anchored `{entry['proposal_id']}` | anchors=`{len(entry.get('anchors', []))}/2` | "
+                f"status=`{entry['status']}` | sig=`{entry.get('signature_key', '')}`"
+            )
+
+        if cmd == "!recertify":
+            if tier != TrustTier.OWNER:
+                self._log(cmd, tier, author_id, {"action": "owner_only", "latency_ms": 0.0})
+                return "Denied: `!recertify` is OWNER-only."
+            rep = self.bot.recertify_skills()
+            self._log(cmd, tier, author_id, {"action": "recertify", "latency_ms": 0.0})
+            up = rep.get("upgraded", [])
+            fl = rep.get("failed", [])
+            if up:
+                details = ", ".join(
+                    f"`{u['skill_id']}` mut=`{u['mutants_killed']}/{u['mutants_total']}` dual_O=`{u['dual_mode_replay_hash'][:12]}`"
+                    for u in up
+                )
+            else:
+                details = "none"
+            fail_part = f" | failed=`{len(fl)}`" if fl else ""
+            return (
+                f"Recertified: upgraded=`{len(up)}` ({details}) | "
+                f"skipped=`{len(rep.get('skipped', []))}`{fail_part} | "
+                f"drift=`{float(rep.get('weight_drift', 0.0)):.2e}`"
+            )
+
         if cmd == "!induce":
             if tier != TrustTier.OWNER:
                 self._log(cmd, tier, author_id, {"action": "owner_only", "latency_ms": 0.0})
@@ -2093,6 +2169,12 @@ class CommandHandler:
                         f"ood `{float(rep.get('ood_scale_pass_rate', 0.0)):.2f}` | "
                         f"drift `{float(cm.get('base_nll_drift', 0.0)):.2e}` | "
                         f"lb=`{rep.get('loop_breaker', {}).get('status', 'CONTINUE')}`"
+                    )
+                if rep.get("decision") == "AWAITING_ANCHOR":
+                    return (
+                        f"AWAITING_ANCHOR (kept `gen_{rep['from_gen']}`): "
+                        f"gap=`{rep.get('gap_proposal') or 'none'}` queued at `0o600` "
+                        f"(`drift=0.00e+00`); add 2 anchors via `!anchor`."
                     )
                 if rep.get("decision") == "ROLLED_BACK":
                     reasons = "; ".join(rep.get("fail_reasons", []))
@@ -2416,7 +2498,7 @@ def run_live_bot(
         raw_content = getattr(message, "clean_content", None) or message.content
         author_name = getattr(message.author, "display_name", None) or getattr(message.author, "name", None)
         head = raw_content.strip().split(maxsplit=1)[0].lower() if raw_content.strip() else ""
-        if head in ("!sleep", "!practice", "!evolve", "!synthesize", "!opt_bench", "!induce"):
+        if head in ("!sleep", "!practice", "!evolve", "!synthesize", "!opt_bench", "!induce", "!anchor", "!recertify"):
             async with rsi_lock:
                 reply = await asyncio.to_thread(
                     handler.handle_message,

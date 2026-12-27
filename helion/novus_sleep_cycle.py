@@ -38,10 +38,17 @@ from helion.novus_adversarial_audit import (
     IndependentSkillAuditor,
     verify_certificate_integrity,
 )
+from helion.novus_auto_induction import (
+    DEFAULT_INDUCTION_QUEUE_PATH,
+    AutoInductionEngine,
+    InductionQueueStore,
+)
+from helion.novus_cross_anchor import recertify_legacy_skills
 from helion.novus_gap_discovery import (
     DEFAULT_GAP_BUFFER_PATH,
     AbstainGapTracker,
     AutonomousCurriculumEngine,
+    GeometricGapClusterer,
 )
 from helion.novus_gmn_domain import DynamicalManifoldDomain
 from helion.novus_rsi_phase2 import (
@@ -167,6 +174,15 @@ class NovusSleepCycle:
                 if rec_now is None or hashlib.sha256(rec_now.text.encode("utf-8")).hexdigest() != h_old:
                     pinned_mutations += 1
 
+            # Stage 1b: Idempotent zero-drift Phase 9 legacy certificate upgrade
+            recert_rep = recertify_legacy_skills(
+                getattr(bot, "skill_registry", None),
+                synth_store_path=getattr(bot, "synthesized_skills_path", None),
+                induced_store_path=getattr(bot, "induced_skills_path", None),
+                auditor=self.auditor,
+                seed=seed,
+            )
+
             # Stage 2: Balanced multi-domain practice (logs misses to AbstainGapTracker)
             active_synth = (
                 [
@@ -229,8 +245,131 @@ class NovusSleepCycle:
             orig_thr = bot.sim_threshold
             orig_promoted = getattr(bot, "_compiled_skills_promoted", False)
 
+            staged_ind_mod: Any | None = None
+            staged_ind_pid: str | None = None
+            staged_ind_sigs: tuple[str, ...] = ()
+            queue_store = InductionQueueStore(
+                getattr(bot, "induction_queue_path", DEFAULT_INDUCTION_QUEUE_PATH)
+            )
+            auto_ind_proposal_label: str | None = None
+
             if enable_gap_synthesis:
                 proposal = self.curriculum.propose_next_skill(bot, tracker)
+                # Guard against catalog false-matches when cluster has an incompatible SI unit signature
+                if proposal is not None:
+                    try:
+                        p_spec = get_skill_spec(proposal.spec_id)
+                        p_in_u = tuple(sorted(str(u) for u in dict(getattr(p_spec, "input_units", {})).values()))
+                        p_out_u = str(getattr(p_spec, "unit", "") or getattr(p_spec, "output_unit", "") or "")
+                        sig_set = set(proposal.task_signatures)
+                        cl_evs = [e for e in tracker.load_events(unresolved_only=True) if e.task_signature in sig_set]
+                        cl_sigs = [
+                            (tuple(sorted(str(u) for u in e.unit_signature.get("input_units", ()))), str(e.unit_signature.get("output_unit", "")))
+                            for e in cl_evs
+                            if isinstance(e.unit_signature, dict) and e.unit_signature.get("input_units") and e.unit_signature.get("output_unit")
+                        ]
+                        if cl_sigs and p_in_u and p_out_u:
+                            top_in, top_out = max(set(cl_sigs), key=cl_sigs.count)
+                            if top_in != p_in_u or top_out.lower() != p_out_u.lower():
+                                proposal = None
+                    except Exception:
+                        pass
+
+            if proposal is None and enable_gap_synthesis:
+                auto_eng = AutoInductionEngine(queue_store=queue_store)
+                ready_props = queue_store.get_ready_proposals()
+                if ready_props:
+                    rp = ready_props[0]
+                    staged_ind_pid = str(rp["proposal_id"])
+                    staged_ind_sigs = tuple(str(s) for s in rp.get("task_signatures", ()))
+                    auto_ind_proposal_label = str(rp["spec_id"])
+                    anchors_now = _projected_anchors(bot)
+                    label_txt = str(rp.get("display_label") or rp["spec_id"].replace("skill_", "").replace("_", " "))
+                    unit_desc = ", ".join(f"{k} ({u})" for k, u in dict(rp.get("input_units", {})).items())
+                    rc_preview = f"{label_txt.title()} rule: compute {label_txt} in {rp['output_unit']} from {unit_desc}. Formula: {rp['formula']}."
+                    cand_anchor = _project_text_vec(bot, rc_preview)
+                    ind_res = auto_eng.run_on_queued_proposal(
+                        rp,
+                        existing_anchors=anchors_now,
+                        candidate_anchor=cand_anchor,
+                        seed=seed,
+                    )
+                    if ind_res.get("decision") == "CERTIFIED" and ind_res.get("module") is not None:
+                        staged_ind_mod = ind_res["module"]
+                        staged_spec_id = staged_ind_mod.fact_id
+                        audit_cert = AuditCertificate.from_dict(ind_res["audit_certificate"])
+                        synth_status = "auto_ind_certified"
+                    else:
+                        synth_status = f"auto_ind_rejected:{','.join(ind_res.get('fail_reasons', ())[:2])}"
+                        queue_store.mark_status(staged_ind_pid, "REJECTED")
+                else:
+                    # Check unresolved coherent outside-cone PENDING_INDUCTION clusters
+                    ev_all = tracker.load_events(unresolved_only=True)
+                    if len(ev_all) >= 3:
+                        anchors_sk = self.curriculum._active_skill_anchors(bot)
+                        cl_list = GeometricGapClusterer(
+                            min_cluster_size=3,
+                            coherence_threshold=0.70,
+                        ).cluster(ev_all, existing_skill_anchors=anchors_sk)
+                        outside_cl = [c for c in cl_list if c.outside_existing_cones and c.coherence >= 0.80]
+                        if outside_cl:
+                            top_cl = outside_cl[0]
+                            sig_set = set(top_cl.task_signatures)
+                            cl_events = [e for e in ev_all if e.task_signature in sig_set]
+                            ind_res = auto_eng.run_on_cluster(
+                                cl_events,
+                                cluster_coherence=top_cl.coherence,
+                                skill_registry=bot.skill_registry,
+                                task_signatures=top_cl.task_signatures,
+                                existing_anchors=_projected_anchors(bot),
+                                candidate_anchor=top_cl.centroid,
+                                seed=seed,
+                                min_cluster_size=3,
+                                min_coherence=0.80,
+                            )
+                            dec_ind = str(ind_res.get("decision", ""))
+                            if dec_ind == "AWAITING_ANCHOR":
+                                q_pid = str(ind_res["proposal_id"])
+                                receipt: dict[str, Any] = {
+                                    "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+                                    "mode": "phase10_sleep_cycle",
+                                    "decision": "AWAITING_ANCHOR",
+                                    "from_gen": gen_before,
+                                    "to_gen": gen_before,
+                                    "sha12_before": sha_before[:12],
+                                    "sha12_after": bot.neural_projector.state_sha256()[:12],
+                                    "optimizer_mode": optimizer_mode,
+                                    "recertified": recert_rep,
+                                    "salience": {
+                                        "evicted_count": int(sal_summary.get("evicted_count", 0)),
+                                        "max_keep_drift": float(sal_summary.get("max_keep_drift", 0.0)),
+                                        "pinned_mutations": int(pinned_mutations),
+                                    },
+                                    "practice": {
+                                        "passed": int(practice_rep.get("passed", 0)),
+                                        "total": int(practice_rep.get("total", 0)),
+                                        "gaps_logged": int(gaps_logged),
+                                    },
+                                    "gap_proposal": f"queued({q_pid})",
+                                    "synth_status": f"queued({q_pid})",
+                                    "induction_queue_path": str(queue_store.path),
+                                    "audit_certificate": None,
+                                    "candidate_metrics": {"base_nll_drift": 0.0},
+                                    "fail_reasons": [],
+                                    "elapsed_s": round(time.perf_counter() - t0, 2),
+                                }
+                                mode = _append_receipt(self.receipts_path, receipt)
+                                receipt["receipt_path"] = str(self.receipts_path)
+                                receipt["receipt_mode"] = mode
+                                return receipt
+                            if dec_ind == "CERTIFIED" and ind_res.get("module") is not None:
+                                staged_ind_mod = ind_res["module"]
+                                staged_spec_id = staged_ind_mod.fact_id
+                                staged_ind_sigs = top_cl.task_signatures
+                                auto_ind_proposal_label = staged_spec_id
+                                audit_cert = AuditCertificate.from_dict(ind_res["audit_certificate"])
+                                synth_status = "auto_ind_certified"
+
             if proposal is not None:
                 staged_spec_id = proposal.spec_id
                 spec = get_skill_spec(staged_spec_id)
@@ -307,6 +446,26 @@ class NovusSleepCycle:
                         taught_by="novus_sleep_cycle",
                     )
 
+            if staged_ind_mod is not None and staged_spec_id is not None:
+                from helion.novus_skill_induction import InducedVerifiableDomain
+
+                shadow_reg.register(staged_ind_mod, require_ood_pass=True)
+                all_ind_specs = [m.spec for m in bot.skill_registry.iter_induced() if m.fact_id != staged_spec_id]
+                all_ind_specs.append(staged_ind_mod.spec)
+                evolve_doms = [d for d in evolve_doms if d.name != "induced_skills"]
+                evolve_doms.append(InducedVerifiableDomain(all_ind_specs))
+                had_staged_rec = staged_spec_id in bot._records
+                orig_staged_rec = bot._records.get(staged_spec_id)
+                orig_staged_bk = bot._base_keys.get(staged_spec_id)
+                if not had_staged_rec:
+                    bot.teach(
+                        staged_spec_id,
+                        staged_ind_mod.spec.rule_card,
+                        trust_tier=TrustTier.OWNER,
+                        is_correction=False,
+                        taught_by="novus_sleep_auto_induce",
+                    )
+
             evolve_dom = CompositeVerifiableDomain(evolve_doms)
 
             try:
@@ -322,7 +481,7 @@ class NovusSleepCycle:
                     train_override_pairs=extra_train_pairs,
                 )
             except Exception:
-                if staged_mod is not None and staged_spec_id is not None and not had_staged_rec and staged_spec_id in bot._records:
+                if (staged_mod is not None or staged_ind_mod is not None) and staged_spec_id is not None and not had_staged_rec and staged_spec_id in bot._records:
                     bot.forget(staged_spec_id)
                     bot._base_keys.pop(staged_spec_id, None)
                     bot.sim_threshold = orig_thr
@@ -341,8 +500,21 @@ class NovusSleepCycle:
                         if proposal is not None:
                             tracker.mark_resolved(proposal.task_signatures)
                         synth_status = "promoted"
+                elif staged_ind_mod is not None and staged_spec_id is not None and audit_cert is not None:
+                    from helion.novus_skill_induction import save_induced_skills
+
+                    ok_c, _ = verify_certificate_integrity(staged_ind_mod.source_code, audit_cert)
+                    cert_verified = ok_c
+                    if ok_c:
+                        bot.skill_registry.register(staged_ind_mod, require_ood_pass=True)
+                        save_induced_skills(bot.induced_skills_path, bot.skill_registry.iter_induced())
+                        if staged_ind_pid is not None:
+                            queue_store.mark_status(staged_ind_pid, "PROMOTED")
+                        if staged_ind_sigs:
+                            tracker.mark_resolved(staged_ind_sigs)
+                        synth_status = "auto_ind_promoted"
             else:
-                if staged_mod is not None and staged_spec_id is not None:
+                if (staged_mod is not None or staged_ind_mod is not None) and staged_spec_id is not None:
                     if not had_staged_rec and staged_spec_id in bot._records:
                         bot.forget(staged_spec_id)
                         bot._base_keys.pop(staged_spec_id, None)
@@ -387,8 +559,9 @@ class NovusSleepCycle:
                     "total": int(practice_rep.get("total", 0)),
                     "gaps_logged": int(gaps_logged),
                 },
-                "gap_proposal": proposal.spec_id if proposal is not None else None,
+                "gap_proposal": (proposal.spec_id if proposal is not None else auto_ind_proposal_label),
                 "synth_status": synth_status,
+                "recertified": recert_rep,
                 "audit_certificate": {
                     "passed": audit_cert.passed,
                     "source_sha256": audit_cert.source_sha256,
@@ -452,6 +625,7 @@ class NovusSleepCycle:
                 "novus_evolution.jsonl",
                 "novus_synthesized_skills.json",
                 "novus_induced_skills.json",
+                "novus_induction_queue.json",
                 "novus_aci_state.json",
                 "novus_salience.json",
                 "novus_practice_buffer.jsonl",

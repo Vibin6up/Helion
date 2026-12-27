@@ -1035,6 +1035,15 @@ def run_autonomous_evolution(
         has_induced_dom = "induced_skills" in dom.name
         if has_s2_loop and has_induced_dom:
             eff_steps = 75 if steps is None else steps
+            n_ind_skills = (
+                len(list(eff_reg.iter_induced()))
+                if (eff_reg is not None and hasattr(eff_reg, "iter_induced"))
+                else 1
+            )
+            if n_ind_skills >= 2:
+                ind_bg_w, ind_rep_w, ind_cn_w, ind_rm = 2.5, 10.0, 10.0, 0.0
+            else:
+                ind_bg_w, ind_rep_w, ind_cn_w, ind_rm = 2.0, 8.0, 8.0, 0.05
             cand, best_step = train_projector_candidate(
                 active_projector=active_proj,
                 mem_base_vecs=mem_base,
@@ -1047,11 +1056,11 @@ def run_autonomous_evolution(
                 lr=5e-3,
                 eval_steps=(eff_steps,),
                 distractor_anchor_weight=0.0,
-                distractor_repel_weight=8.0,
-                repel_margin_override=0.05,
+                distractor_repel_weight=ind_rep_w,
+                repel_margin_override=ind_rm,
                 cone_noise_std=0.25,
-                cone_noise_weight=8.0,
-                bg_weight=2.0,
+                cone_noise_weight=ind_cn_w,
+                bg_weight=ind_bg_w,
                 use_raw_cone_mean=True,
                 use_cosine_lr=True,
                 optimizer_mode=("metric_polar" if optimizer_mode == "adamw" else optimizer_mode),

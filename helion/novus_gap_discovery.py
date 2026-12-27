@@ -61,6 +61,7 @@ class GapEvent:
     nearest_slot_cos: float
     cosine_distance: float
     resolved: bool = False
+    unit_signature: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -112,6 +113,11 @@ class AbstainGapTracker:
                     nearest_slot_cos=float(d.get("nearest_slot_cos", 0.0)),
                     cosine_distance=float(d.get("cosine_distance", 1.0)),
                     resolved=bool(d.get("resolved", False)),
+                    unit_signature=(
+                        dict(d["unit_signature"])
+                        if isinstance(d.get("unit_signature"), Mapping)
+                        else None
+                    ),
                 )
             except (KeyError, ValueError, json.JSONDecodeError):
                 continue
@@ -133,9 +139,28 @@ class AbstainGapTracker:
         domain: str = "verifiable",
         nearest_slot_id: str = "",
         nearest_slot_cos: float = 0.0,
+        unit_signature: Mapping[str, Any] | None = None,
     ) -> GapEvent:
         unit_vec = _to_unit_list(query_vector)
         cos_val = round(float(nearest_slot_cos), 6)
+        sanitized_sig: dict[str, Any] | None = None
+        if unit_signature is not None:
+            sanitized_sig = {
+                "input_units": [str(u) for u in unit_signature.get("input_units", ())],
+                "output_unit": str(unit_signature.get("output_unit", "")),
+            }
+        else:
+            try:
+                from helion.novus_auto_induction import UnitSignatureExtractor
+
+                extracted = UnitSignatureExtractor().extract_from_query(query_text)
+                if extracted is not None:
+                    sanitized_sig = {
+                        "input_units": [str(u) for u in extracted["input_units"]],
+                        "output_unit": str(extracted["output_unit"]),
+                    }
+            except Exception:
+                sanitized_sig = None
         ev = GapEvent(
             ts=datetime.now(timezone.utc).isoformat(),
             task_signature=sanitize_task_signature(query_text),
@@ -145,6 +170,7 @@ class AbstainGapTracker:
             nearest_slot_cos=cos_val,
             cosine_distance=round(max(0.0, 1.0 - cos_val), 6),
             resolved=False,
+            unit_signature=sanitized_sig,
         )
         events = self.load_events(unresolved_only=False)
         events.append(ev)

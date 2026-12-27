@@ -78,6 +78,9 @@ _BASE_UNITS: dict[str, tuple[_DimVec, float]] = {
     "a": ((0, 0, 0, 1, 0), 1.0),
     "amp": ((0, 0, 0, 1, 0), 1.0),
     "amps": ((0, 0, 0, 1, 0), 1.0),
+    "c": ((0, 0, 1, 1, 0), 1.0),
+    "coulomb": ((0, 0, 1, 1, 0), 1.0),
+    "coulombs": ((0, 0, 1, 1, 0), 1.0),
     "k": ((0, 0, 0, 0, 1), 1.0),
     "kelvin": ((0, 0, 0, 0, 1), 1.0),
     "n": ((1, 1, -2, 0, 0), 1.0),
@@ -570,10 +573,24 @@ def _unit_pattern_for(unit_str: str) -> re.Pattern[str]:
         return re.compile(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:m/s|meters?\s*(?:/|per)\s*s(?:ec(?:ond)?)?)\b(?!\s*\^?\s*2)", re.I)
     if low in ("m/s^2", "m/s2"):
         return re.compile(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:m/s\^?2|meters?\s*(?:/|per)\s*s(?:ec(?:ond)?)?\s*(?:\^?2|squared))\b", re.I)
+    if low in ("kg/m^3", "kg/m3"):
+        return re.compile(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*kg/m\^?3\b", re.I)
+    if low in ("m^3", "m3"):
+        return re.compile(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:m\^?3|m³|cubic\s+meters?)\b", re.I)
     if low == "m^2":
         return re.compile(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:m\^?2|m²|square\s+meters?)\b", re.I)
     if low in ("kg*m/s", "kg·m/s"):
         return re.compile(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*kg\s*[*·\s]\s*m/s\b", re.I)
+    if low in ("n*s", "n·s"):
+        return re.compile(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*n\s*[*·\s]\s*s\b", re.I)
+    if low == "j/k":
+        return re.compile(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*j/k\b", re.I)
+    if low == "kwh":
+        return re.compile(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:kwh|kilowatt[- ]hours?)\b", re.I)
+    if low == "kw":
+        return re.compile(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:kw|kilowatts?)\b", re.I)
+    if low == "c":
+        return re.compile(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:C|coulombs?)\b")
     if low == "m":
         return re.compile(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:m|meters?)\b(?!\s*(?:/|\^|²|per\b))", re.I)
     if low == "s":
@@ -621,9 +638,15 @@ _SI_LONG_OUTPUT_NAMES: dict[str, str] = {
 }
 
 
-def _build_induced_templates(spec_id: str, input_units: Mapping[str, str], output_unit: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+def _build_induced_templates(
+    spec_id: str,
+    input_units: Mapping[str, str],
+    output_unit: str,
+    *,
+    display_label: str | None = None,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Build strictly disjoint train/eval templates mixing key-value and natural-language prose."""
-    label = spec_id.replace("skill_", "").replace("_", " ")
+    label = (display_label or "").strip() or spec_id.replace("skill_", "").replace("_", " ")
     out_long = _SI_LONG_OUTPUT_NAMES.get(output_unit, output_unit)
     parts = [f"{k}={{{k}}} {u}" for k, u in input_units.items()]
     joined = ", ".join(parts)
@@ -700,6 +723,7 @@ class InducedSkillSpec:
     abs_tol: float
     train_templates: tuple[str, ...]
     eval_templates: tuple[str, ...]
+    display_label: str = ""
 
     @classmethod
     def create(
@@ -711,6 +735,7 @@ class InducedSkillSpec:
         reference_anchors: Sequence[Mapping[str, Any]],
         *,
         description: str | None = None,
+        display_label: str | None = None,
         abs_tol: float = 1e-2,
     ) -> InducedSkillSpec:
         sid = str(spec_id).strip()
@@ -718,14 +743,14 @@ class InducedSkillSpec:
             sid = "skill_" + re.sub(r"[^a-z0-9_]+", "_", sid.lower()).strip("_")
         in_u = {str(k).strip(): str(v).strip() for k, v in input_units.items()}
         out_u = str(output_unit).strip()
-        label = sid.replace("skill_", "").replace("_", " ")
+        label = (display_label or "").strip() or sid.replace("skill_", "").replace("_", " ")
         desc = description or f"Compute {label} in {out_u} via formula {formula}."
         unit_desc = ", ".join(f"{k} ({u})" for k, u in in_u.items())
         rule_card = (
             f"{label.title()} rule: compute {label} in {out_u} from {unit_desc}. "
             f"Formula: {formula}."
         )
-        tr_t, ev_t = _build_induced_templates(sid, in_u, out_u)
+        tr_t, ev_t = _build_induced_templates(sid, in_u, out_u, display_label=label)
         ancs = tuple(
             {"operands": {str(k): float(v) for k, v in dict(a["operands"]).items()}, "expected": float(a["expected"])}
             for a in reference_anchors
@@ -743,6 +768,7 @@ class InducedSkillSpec:
             abs_tol=float(abs_tol),
             train_templates=tr_t,
             eval_templates=ev_t,
+            display_label=label,
         )
 
     def format_answer(self, val: float) -> str:
@@ -809,7 +835,7 @@ class InducedSkillSpec:
         return out
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "spec_id": self.spec_id,
             "module_id": self.module_id,
             "description": self.description,
@@ -819,6 +845,9 @@ class InducedSkillSpec:
             "reference_anchors": [dict(a) for a in self.reference_anchors],
             "abs_tol": self.abs_tol,
         }
+        if self.display_label:
+            payload["display_label"] = self.display_label
+        return payload
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> InducedSkillSpec:
@@ -829,6 +858,7 @@ class InducedSkillSpec:
             output_unit=str(data["output_unit"]),
             reference_anchors=list(data["reference_anchors"]),
             description=data.get("description"),
+            display_label=data.get("display_label"),
             abs_tol=float(data.get("abs_tol", 1e-2)),
         )
 

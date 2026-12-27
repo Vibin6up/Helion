@@ -151,6 +151,12 @@ Phases 6, 7, and 8 introduce **100% clean-room original Python/NumPy/PyTorch imp
 - **9B (`helion/novus_hardened_sandbox.py` & `helion/novus_skill_induction.py`):** Dual-mode `run_dual_mode_replay()` under both `python3 -I -B` and `python3 -I -B -O` (`RLIMIT_AS=512 MiB`, `RLIMIT_CPU=3s`, `timeout=5s`, `start_new_session=True`, `os.killpg(..., SIGKILL)` on timeout, byte-identical stdout SHA-256, bare `ast.Assert` guard rejection), plus natural-language physics prose templates and SI prose operand extraction in `InducedVerifiableDomain`.
 - **9C (`helion/novus_supervisor.py` & `discord_lab.py`):** `NovusSupervisor` with immutable `SupervisorPolicy`, non-blocking `fcntl.flock`, mandatory restart SHA-256 re-verification (`TAMPER_DETECTED`), `<= 600`-char retry feedback cap, exponential backoff (capped at `3600s`), `3`-failure hard halt (`HALTED_MAX_FAILURES`), `0o600` receipt (`logs/novus_supervisor_receipt.json`), `python3 -m helion.novus_supervisor --dry-run`, and read-only `!audit_status`.
 
+### Phase 10 Summary (Autonomous Gap-to-Induction & Epistemic Anchor Gating)
+
+- **10A (`helion/novus_auto_induction.py`):** `UnitSignatureExtractor` (sanitized canonical SI signatures from coherent `PENDING_INDUCTION` clusters, `size >= 3`, `coh >= 0.80`), `DimensionalHypothesisSynthesizer` (exact `(M, L, T, I, Θ)` integer exponent solver in `[-2..2]` + bounded `<= 600`-char untrusted proposal hook), `AnchorEvidenceGate` (`>= 2` independent `TEACHER_ANCHORED` or `COMPOSITIONALLY_ANCHORED` anchors, `rtol <= 1e-9`; quarantines `UNANCHORED` proposals as `AWAITING_ANCHOR` in `0o600` `logs/novus_induction_queue.json` with `0.0` drift), and 6-gate `AutoInductionEngine`.
+- **10B (`helion/novus_cross_anchor.py`):** `CompositionalAnchorProver` deriving independent `float64` anchors over certified 2-hop `DynamicSkillGraph` chains (`rtol <= 1e-9`, e.g. `skill_ohmic_energy` from `skill_ohm_power -> skill_power_energy`) and zero-drift `recertify_legacy_skills()` upgrading `legacy` `[INDUCED]`/`[SYNTH]` certificates to live `10/10` mutation + 64-hex `dual_O_hash` parity.
+- **10C (`helion/novus_sleep_cycle.py`, `helion/novus_supervisor.py`, & `discord_lab.py`):** Wired autonomous gap-to-induction and idempotent re-certification into `NovusSleepCycle`, added `logs/novus_induction_queue.json` to `NovusSupervisor`'s mandatory SHA-256 tamper manifest, and added `!anchor` (`OWNER`/`TRUSTED_TEACHER`), `!recertify` (`OWNER`-only), and `AWAITING_ANCHOR` queue visibility in `!gaps`.
+
 ---
 
 ### Special Shoutout & Attribution (Phase 9)
